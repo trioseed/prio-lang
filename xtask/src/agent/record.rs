@@ -71,7 +71,7 @@ pub struct TaskRecord {
     pub name: TaskName,
     /// Always `task/<name>`.
     pub branch: String,
-    /// The commit of `origin/main` the branch was created from.
+    /// The commit of `origin/dev` the branch was created from.
     pub base_sha: String,
     /// Who wrote the record; [`CREATED_BY`] for this tooling.
     pub created_by: String,
@@ -247,6 +247,7 @@ mod tests {
         assert_eq!(name.branch(), "task/fix-parser");
         assert_eq!(TaskName::of_branch("task/fix-parser"), Some(name));
         assert_eq!(TaskName::of_branch("main"), None);
+        assert_eq!(TaskName::of_branch("dev"), None);
         assert_eq!(TaskName::of_branch("task/"), None);
         assert_eq!(TaskName::of_branch("task/a/b"), None);
         assert_eq!(TaskName::of_branch("feature/task/a"), None);

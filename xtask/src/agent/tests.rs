@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::forge::{Forge, PullRequest, State, select};
 use super::git::Git;
 use super::record::{self, TaskName, TaskRecord};
-use super::{Command, MAIN, REMOTE, Session, USAGE, parse};
+use super::{Command, DEV, REMOTE, Session, USAGE, parse};
 
 static WORLDS: AtomicU32 = AtomicU32::new(0);
 
@@ -35,6 +35,7 @@ struct FakeForge {
     unreachable: bool,
     /// When set, the forge refuses to enable auto-merge.
     refuse_auto_merge: bool,
+    retarget_on_label: bool,
     /// When set, someone else (as the cleanup workflow does) deletes the
     /// branch on the remote just before this forge is asked to.
     delete_concurrently: bool,
@@ -110,7 +111,7 @@ impl Forge for FakeForge {
             draft,
             head_ref: branch.to_string(),
             head_sha: head,
-            base_ref: MAIN.to_string(),
+            base_ref: DEV.to_string(),
             merge_commit_sha: None,
             labels: Vec::new(),
         };
@@ -121,7 +122,11 @@ impl Forge for FakeForge {
 
     fn add_label(&mut self, number: u64, label: &str) -> Result<(), String> {
         self.calls.push(format!("add_label {number} {label}"));
+        let retarget = self.retarget_on_label;
         let pull = self.pull(number)?;
+        if retarget {
+            pull.base_ref = "main".into();
+        }
         if !pull.has_label(label) {
             pull.labels.push(label.to_string());
         }
@@ -156,6 +161,13 @@ impl Forge for FakeForge {
 
     fn remote_branch_tip(&mut self, branch: &str) -> Result<Option<String>, String> {
         self.git.remote_branch_tip(&self.checkout, REMOTE, branch)
+    }
+
+    fn has_dependents(&mut self, branch: &str) -> Result<bool, String> {
+        Ok(self
+            .pulls
+            .iter()
+            .any(|pull| pull.state == State::Open && pull.base_ref == branch))
     }
 
     fn delete_remote_branch(&mut self, branch: &str, expected_tip: &str) -> Result<(), String> {
@@ -207,7 +219,7 @@ struct MergedTask {
     path: PathBuf,
     /// The tip of its branch: the head that was merged.
     head: String,
-    /// The commit on the remote's main that the merge made.
+    /// The commit on the remote's dev that the merge made.
     merge: String,
 }
 
@@ -319,6 +331,7 @@ impl Fixture {
                 calls: Vec::new(),
                 unreachable: false,
                 refuse_auto_merge: false,
+                retarget_on_label: false,
                 delete_concurrently: false,
                 refuse_delete: false,
             },
@@ -332,11 +345,11 @@ impl Fixture {
                 "init",
                 "--quiet",
                 "--bare",
-                "--initial-branch=main",
+                "--initial-branch=dev",
                 "origin.git",
             ],
         );
-        fixture.git(root, &["init", "--quiet", "--initial-branch=main", "other"]);
+        fixture.git(root, &["init", "--quiet", "--initial-branch=dev", "other"]);
         let other = fixture.other.as_path();
         fixture.git(
             other,
@@ -346,7 +359,8 @@ impl Fixture {
         write(&other.join("README.md"), "A repository made for a test.\n");
         fixture.git(other, &["add", "."]);
         fixture.git(other, &["commit", "--quiet", "-m", "Begin"]);
-        fixture.git(other, &["push", "--quiet", "-u", "origin", "main"]);
+        fixture.git(other, &["push", "--quiet", "-u", "origin", "dev"]);
+        fixture.git(other, &["push", "--quiet", "origin", "dev:refs/heads/main"]);
         fixture.git(root, &["clone", "--quiet", "origin.git", "checkout"]);
         fixture
     }
@@ -381,20 +395,20 @@ impl Fixture {
         self.tip(directory, "HEAD").unwrap()
     }
 
-    fn other_on_main(&self) {
+    fn other_on_dev(&self) {
         self.git(&self.other, &["fetch", "--quiet", "--prune", "origin"]);
-        self.git(&self.other, &["checkout", "--quiet", "main"]);
+        self.git(&self.other, &["checkout", "--quiet", "dev"]);
         self.git(
             &self.other,
-            &["merge", "--quiet", "--ff-only", "origin/main"],
+            &["merge", "--quiet", "--ff-only", "origin/dev"],
         );
     }
 
-    /// Someone else pushes a commit to the remote's main.
+    /// Someone else pushes a commit to the remote's dev.
     fn advance_remote(&self, file: &str, text: &str) -> String {
-        self.other_on_main();
-        let commit = self.commit(&self.other, file, text, "Advance main");
-        self.git(&self.other, &["push", "--quiet", "origin", "main"]);
+        self.other_on_dev();
+        let commit = self.commit(&self.other, file, text, "Advance dev");
+        self.git(&self.other, &["push", "--quiet", "origin", "dev"]);
         commit
     }
 
@@ -405,7 +419,7 @@ impl Fixture {
         self.git(&self.other, &["checkout", "--quiet", "-B", branch, &start]);
         let commit = self.commit(&self.other, file, text, "Push after the merge");
         self.git(&self.other, &["push", "--quiet", "origin", branch]);
-        self.git(&self.other, &["checkout", "--quiet", "main"]);
+        self.git(&self.other, &["checkout", "--quiet", "dev"]);
         commit
     }
 
@@ -424,16 +438,16 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Merges a branch of the remote into its main the way the merge queue
+    /// Merges a branch of the remote into its dev the way the merge queue
     /// does: as one new commit, which does not descend from the branch. The
     /// branch's open pull request becomes a merged one.
     fn squash_merge(&mut self, branch: &str) -> String {
-        self.other_on_main();
+        self.other_on_dev();
         let source = format!("origin/{branch}");
         self.git(&self.other, &["merge", "--squash", "--quiet", &source]);
         let message = format!("Squash {branch}");
         self.git(&self.other, &["commit", "--quiet", "-m", &message]);
-        self.git(&self.other, &["push", "--quiet", "origin", "main"]);
+        self.git(&self.other, &["push", "--quiet", "origin", "dev"]);
         let merge = self.tip(&self.other, "HEAD").unwrap();
         let head = self.remote_tip(branch).unwrap();
         let pull = self
@@ -667,10 +681,10 @@ fn a_command_line_that_cannot_be_read_ends_with_status_two() {
 // ---- start --------------------------------------------------------------
 
 #[test]
-fn start_branches_from_the_fetched_remote_main() {
+fn start_branches_from_the_fetched_remote_dev() {
     let mut fx = Fixture::new();
     let main = fx.main.clone();
-    let stale = fx.tip(&main, "refs/remotes/origin/main").unwrap();
+    let stale = fx.tip(&main, "refs/remotes/origin/dev").unwrap();
     let fresh = fx.advance_remote("later.txt", "pushed after the clone\n");
     assert_ne!(stale, fresh);
 
@@ -683,7 +697,7 @@ fn start_branches_from_the_fetched_remote_main() {
     assert_eq!(fx.tip(&path, "HEAD"), Some(fresh.clone()));
     assert_eq!(fx.head_of(&path), "refs/heads/task/alpha");
     assert!(path.join("later.txt").is_file());
-    // The task branch is not a local name for main: it tracks nothing yet.
+    // The task branch is not a local name for dev: it tracks nothing yet.
     let upstream = [
         "for-each-ref",
         "--format=%(upstream)",
@@ -710,8 +724,8 @@ fn start_branches_from_the_fetched_remote_main() {
 
     // The main checkout was fetched into, and not moved.
     assert_eq!(fx.tip(&main, "HEAD"), Some(stale));
-    assert_eq!(fx.tip(&main, "refs/remotes/origin/main"), Some(fresh));
-    assert_eq!(fx.head_of(&main), "refs/heads/main");
+    assert_eq!(fx.tip(&main, "refs/remotes/origin/dev"), Some(fresh));
+    assert_eq!(fx.head_of(&main), "refs/heads/dev");
 }
 
 #[test]
@@ -737,7 +751,7 @@ fn start_refuses_a_branch_that_exists_a_path_that_is_taken_and_a_bad_name() {
     };
 
     // A local branch of that name.
-    fx.git(&main, &["branch", "task/local", "main"]);
+    fx.git(&main, &["branch", "task/local", "dev"]);
     fx.agent(&main, &["start", "local"])
         .ended(1)
         .saying("task/local already exists in this repository");
@@ -746,7 +760,7 @@ fn start_refuses_a_branch_that_exists_a_path_that_is_taken_and_a_bad_name() {
     // A branch of that name on the remote only.
     fx.git(
         &fx.other,
-        &["push", "--quiet", "origin", "main:refs/heads/task/remote"],
+        &["push", "--quiet", "origin", "dev:refs/heads/task/remote"],
     );
     fx.agent(&main, &["start", "remote"])
         .ended(1)
@@ -766,7 +780,7 @@ fn start_refuses_a_branch_that_exists_a_path_that_is_taken_and_a_bad_name() {
     }
 
     // None of it made a branch or a worktree.
-    assert_eq!(branches(&fx), "refs/heads/main\nrefs/heads/task/local\n");
+    assert_eq!(branches(&fx), "refs/heads/dev\nrefs/heads/task/local\n");
     assert_eq!(fx.worktree_count(), 1);
 }
 
@@ -792,7 +806,7 @@ fn submit_refuses_what_it_did_not_start_and_what_is_not_clean() {
             "-b",
             "task/manual",
             "../checkout-manual",
-            "origin/main",
+            "origin/dev",
         ],
     );
     let manual = fx.worktree("manual");
@@ -871,7 +885,7 @@ fn submit_pushes_and_opens_the_pull_request_once() {
     let pull = fx.forge.pulls[0].clone();
     assert_eq!((pull.state, pull.draft), (State::Open, false));
     assert_eq!(pull.head_ref, "task/alpha");
-    assert_eq!(pull.base_ref, "main");
+    assert_eq!(pull.base_ref, "dev");
     assert_eq!(pull.head_sha, first);
     assert_eq!(pull.labels, ["integrate"]);
     // Auto-merge is asked for by the author, for the head that was pushed.
@@ -925,6 +939,47 @@ fn submit_pushes_and_opens_the_pull_request_once() {
         .saying("auto-merge was not enabled");
     assert_eq!(fx.remote_tip("task/alpha"), Some(third));
     assert_eq!(fx.forge.pulls[0].labels, ["integrate"]);
+}
+
+#[test]
+fn a_default_change_cannot_send_tasks_to_stable() {
+    let mut fx = Fixture::new();
+    let main = fx.main.clone();
+    let alpha = fx.start("alpha");
+    let stable = fx.remote_tip("main");
+    fx.commit(&alpha, "alpha.txt", "work", "Work");
+    fx.git(&fx.remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    for cmd in [&["start", "beta"][..], &["sync", "--update"], &["submit"]] {
+        fx.agent(&alpha, cmd)
+            .ended(1)
+            .saying("does not advertise dev");
+    }
+    assert_eq!(fx.remote_tip("task/alpha"), None);
+    assert_eq!(fx.tip(&main, "refs/heads/task/beta"), None);
+    assert_eq!(fx.remote_tip("main"), stable);
+    assert!(fx.forge.pulls.is_empty());
+}
+
+#[test]
+fn retargeting_cannot_carry_auto_merge_to_main_or_change_a_stack() {
+    let mut fx = Fixture::new();
+    let alpha = fx.start("alpha");
+    let head = fx.commit(&alpha, "alpha.txt", "work", "Work");
+    fx.forge.retarget_on_label = true;
+    fx.agent(&alpha, &["submit"])
+        .ended(1)
+        .saying("no longer eligible");
+    assert_eq!(fx.forge.count("enable_auto_merge"), 0);
+    fx.commit(&alpha, "more.txt", "more", "More");
+    for target in ["main", "task/parent"] {
+        fx.forge.pulls[0].base_ref = target.into();
+        fx.agent(&alpha, &["submit"])
+            .ended(1)
+            .saying("does not target dev");
+    }
+    assert_eq!(fx.remote_tip("task/alpha"), Some(head));
+    assert_eq!(fx.forge.count("create_pull_request"), 1);
+    assert_eq!(fx.forge.count("enable_auto_merge"), 0);
 }
 
 #[test]
@@ -1024,7 +1079,7 @@ fn submit_refuses_a_branch_with_nothing_on_it_and_one_that_is_merged() {
     fx.delete_remote_branch("task/alpha");
 
     // Submitting the merged tip again would put the branch back on the
-    // remote and open a second pull request for work that is on main.
+    // remote and open a second pull request for work that is on dev.
     fx.agent(&alpha, &["submit"])
         .ended(1)
         .saying("has already merged this branch");
@@ -1040,6 +1095,27 @@ fn submit_refuses_a_branch_with_nothing_on_it_and_one_that_is_merged() {
 }
 
 // ---- finish -------------------------------------------------------------
+
+#[test]
+fn cleanup_keeps_both_protected_branches_and_a_stack_base() {
+    let mut fx = Fixture::new();
+    let main = fx.main.clone();
+    let stable = fx.remote_tip("main");
+    let task = fx.merged_task("alpha");
+    let beta = fx.start("beta");
+    fx.commit(&beta, "beta.txt", "work", "More");
+    fx.agent(&beta, &["submit", "--draft"]).ended(0);
+    fx.forge.pulls[1].base_ref = "task/alpha".into();
+    fx.agent(&main, &["finish", "--task", "alpha"])
+        .ended(1)
+        .saying("base of an open pull request");
+    assert_eq!(fx.remote_tip("task/alpha"), Some(task.head));
+    fx.forge.pulls[1].base_ref = "dev".into();
+    fx.agent(&main, &["finish", "--task", "alpha"]).ended(0);
+    assert_eq!(fx.remote_tip("task/alpha"), None);
+    assert_eq!(fx.remote_tip("dev"), Some(task.merge));
+    assert_eq!(fx.remote_tip("main"), stable);
+}
 
 #[test]
 fn finish_refuses_while_the_pull_request_is_not_merged() {
@@ -1079,8 +1155,8 @@ fn finish_refuses_while_the_pull_request_is_not_merged() {
 fn finish_does_not_take_ancestry_for_a_merge() {
     let mut fx = Fixture::new();
     let main = fx.main.clone();
-    // A branch with nothing on it is an ancestor of main, and so is one
-    // that main was fast-forwarded to. Neither was merged by a pull request.
+    // A branch with nothing on it is an ancestor of dev, and so is one
+    // that dev was fast-forwarded to. Neither was merged by a pull request.
     let alpha = fx.start("alpha");
     let tip = fx.tip(&alpha, "HEAD").unwrap();
     assert!(
@@ -1091,7 +1167,7 @@ fn finish_does_not_take_ancestry_for_a_merge() {
                     "merge-base",
                     "--is-ancestor",
                     &tip,
-                    "refs/remotes/origin/main"
+                    "refs/remotes/origin/dev"
                 ]
             )
             .unwrap()
@@ -1102,17 +1178,17 @@ fn finish_does_not_take_ancestry_for_a_merge() {
     fx.assert_kept("alpha", &tip);
 
     // The other way round: the forge says merged, and the commit it names
-    // is not on the remote's main.
+    // is not on the remote's dev.
     let tip = fx.commit(&alpha, "alpha.txt", "the work\n", "Do the work");
     fx.agent(&alpha, &["submit"]).ended(0);
     fx.forge.pulls[0].state = State::Merged;
     for (merge_commit, reason) in [
-        // A commit main does not have: the branch's own tip.
-        (Some(tip.clone()), "is not on origin/main"),
+        // A commit dev does not have: the branch's own tip.
+        (Some(tip.clone()), "is not on origin/dev"),
         // A commit this repository has never seen.
         (
             Some("0123456789abcdef".repeat(3)[..40].to_string()),
-            "is not on origin/main",
+            "is not on origin/dev",
         ),
         (None, "names no merge commit"),
         (Some("--upload-pack=x".to_string()), "is not a commit name"),
@@ -1123,12 +1199,12 @@ fn finish_does_not_take_ancestry_for_a_merge() {
             .saying(reason);
     }
     // Merged, but into another branch.
-    let on_main = fx.tip(&main, "refs/remotes/origin/main");
-    fx.forge.pulls[0].merge_commit_sha = on_main;
+    let on_dev = fx.tip(&main, "refs/remotes/origin/dev");
+    fx.forge.pulls[0].merge_commit_sha = on_dev;
     fx.forge.pulls[0].base_ref = "release".to_string();
     fx.agent(&main, &["finish", "--task", "alpha"])
         .ended(1)
-        .saying("was merged into release, not into main");
+        .saying("was merged into release, not into dev");
 
     fx.assert_kept("alpha", &tip);
     assert_eq!(fx.remote_tip("task/alpha"), Some(tip));
@@ -1215,7 +1291,7 @@ fn finish_keeps_the_worktree(spoil: impl Fn(&Fixture, &MergedTask), reason: &str
             fx.forge.count("delete_remote_branch"),
             usize::from(remote_branch_remains)
         );
-        assert_eq!(fx.remote_tip("main"), Some(task.merge));
+        assert_eq!(fx.remote_tip("dev"), Some(task.merge));
     }
 }
 
@@ -1333,7 +1409,7 @@ fn finish_keeps_a_worktree_it_did_not_create() {
                 "-b",
                 "task/manual",
                 "../checkout-manual",
-                "origin/main",
+                "origin/dev",
             ],
         );
         let manual = fx.worktree("manual");
@@ -1429,18 +1505,18 @@ fn finish_cleans_up_after_a_squash_merge() {
         "built\n",
     );
 
-    // A squash: the remote's main has the merge commit and does not descend
+    // A squash: the remote's dev has the merge commit and does not descend
     // from the branch.
-    let on_main = |commit: &str| {
+    let on_dev = |commit: &str| {
         fx.runner
             .test(
                 &fx.remote,
-                &["merge-base", "--is-ancestor", commit, "refs/heads/main"],
+                &["merge-base", "--is-ancestor", commit, "refs/heads/dev"],
             )
             .unwrap()
     };
-    assert!(on_main(&task.merge));
-    assert!(!on_main(&task.head));
+    assert!(on_dev(&task.merge));
+    assert!(!on_dev(&task.head));
     let before = fx.state(&main);
 
     let outcome = fx.agent(&main, &["finish", "--task", "alpha"]).ended(0);
@@ -1457,7 +1533,7 @@ fn finish_cleans_up_after_a_squash_merge() {
     assert_eq!(fx.tip(&main, "refs/remotes/origin/task/alpha"), None);
     // The main checkout is where it was, with what it had.
     assert_eq!(fx.state(&main), before, "the main checkout");
-    assert_eq!(fx.remote_tip("main"), Some(task.merge));
+    assert_eq!(fx.remote_tip("dev"), Some(task.merge));
     // The steps, in the order they were taken.
     let said = outcome.text();
     let position = |words: &str| {
@@ -1595,7 +1671,7 @@ fn a_remote_branch_is_deleted_only_at_the_tip_that_was_seen() {
 // ---- sync ---------------------------------------------------------------
 
 #[test]
-fn sync_fast_forwards_a_clean_main() {
+fn sync_fast_forwards_a_clean_dev() {
     let mut fx = Fixture::new();
     let main = fx.main.clone();
     fx.advance_remote("first.txt", "one\n");
@@ -1603,16 +1679,16 @@ fn sync_fast_forwards_a_clean_main() {
 
     fx.agent(&main, &["sync"])
         .ended(0)
-        .saying("main checkout: fast-forwarded main by 2 commits to origin/main");
+        .saying("main checkout: fast-forwarded dev by 2 commits to origin/dev");
     assert_eq!(fx.tip(&main, "HEAD"), Some(fresh.clone()));
-    assert_eq!(fx.head_of(&main), "refs/heads/main");
+    assert_eq!(fx.head_of(&main), "refs/heads/dev");
     assert!(main.join("first.txt").is_file() && main.join("second.txt").is_file());
     assert_eq!(fx.git(&main, &["status", "--porcelain"]), "");
 
     // Again: there is nothing to do, and that is not a failure.
     fx.agent(&main, &["sync"])
         .ended(0)
-        .saying("main checkout: main is at origin/main already");
+        .saying("main checkout: dev is at origin/dev already");
     assert_eq!(fx.tip(&main, "HEAD"), Some(fresh));
 }
 
@@ -1627,7 +1703,7 @@ fn sync_leaves_a_dirty_main_alone_and_says_why() {
     write(&main.join("README.md"), "edited and not committed\n");
     fx.agent(&main, &["sync"])
         .ended(1)
-        .saying("main checkout: not fast-forwarded, though 1 commit behind origin/main")
+        .saying("main checkout: not fast-forwarded, though 1 commit behind origin/dev")
         .saying("it has uncommitted changes or untracked files")
         .saying("changed    README.md");
     assert_eq!(fx.tip(&main, "HEAD"), Some(old.clone()));
@@ -1635,7 +1711,7 @@ fn sync_leaves_a_dirty_main_alone_and_says_why() {
     assert!(!main.join("later.txt").exists());
     // It was fetched all the same.
     assert_eq!(
-        fx.tip(&main, "refs/remotes/origin/main"),
+        fx.tip(&main, "refs/remotes/origin/dev"),
         Some(fresh.clone())
     );
     fx.git(&main, &["checkout", "--quiet", "--", "README.md"]);
@@ -1653,20 +1729,20 @@ fn sync_leaves_a_dirty_main_alone_and_says_why() {
     fx.git(&main, &["checkout", "--quiet", "-b", "side"]);
     fx.agent(&main, &["sync"])
         .ended(1)
-        .saying("main checkout: not fast-forwarded: it is on side, not on main");
-    assert_eq!(fx.tip(&main, "refs/heads/main"), Some(old.clone()));
-    fx.git(&main, &["checkout", "--quiet", "main"]);
+        .saying("main checkout: not fast-forwarded: it is on side, not on dev");
+    assert_eq!(fx.tip(&main, "refs/heads/dev"), Some(old.clone()));
+    fx.git(&main, &["checkout", "--quiet", "dev"]);
 
     // With a commit of its own, which no fast-forward can join.
-    let own = fx.commit(&main, "own.txt", "local\n", "A commit main does not have");
+    let own = fx.commit(&main, "own.txt", "local\n", "A commit dev does not have");
     fx.agent(&main, &["sync"])
         .ended(1)
         .saying("which no fast-forward can join");
     assert_eq!(fx.tip(&main, "HEAD"), Some(own));
 
-    // Clean, on main and only behind, it moves.
+    // Clean, on dev and only behind, it moves.
     fx.git(&main, &["branch", "--quiet", "-f", "side", "HEAD"]);
-    fx.git(&main, &["checkout", "--quiet", "-B", "main", &old]);
+    fx.git(&main, &["checkout", "--quiet", "-B", "dev", &old]);
     fx.agent(&main, &["sync"]).ended(0);
     assert_eq!(fx.tip(&main, "HEAD"), Some(fresh));
 }
@@ -1686,7 +1762,7 @@ fn sync_reports_tasks_and_changes_nothing_unless_asked() {
             "-b",
             "task/manual",
             "../checkout-manual",
-            "origin/main",
+            "origin/dev",
         ],
     );
     fx.advance_remote("later.txt", "pushed since\n");
@@ -1695,7 +1771,7 @@ fn sync_reports_tasks_and_changes_nothing_unless_asked() {
     // missing.
     fx.agent(&main, &["sync", "--owner", "tester"])
         .ended(0)
-        .saying("task alpha (task/alpha): 1 commit ahead of origin/main, 1 commit behind")
+        .saying("task alpha (task/alpha): 1 commit ahead of origin/dev, 1 commit behind")
         .saying("checkout-manual: not created by this tooling; left alone");
     assert_eq!(fx.tip(&alpha, "HEAD"), Some(tip.clone()));
     assert!(!alpha.join("later.txt").exists());
@@ -1704,14 +1780,14 @@ fn sync_reports_tasks_and_changes_nothing_unless_asked() {
     let manual_tip = fx.tip(&manual, "HEAD");
     fx.agent(&main, &["sync", "--update", "--owner", "tester"])
         .ended(0)
-        .saying("merged origin/main into it");
+        .saying("merged origin/dev into it");
     assert_ne!(fx.tip(&alpha, "HEAD"), Some(tip));
     assert_eq!(fx.tip(&manual, "HEAD"), manual_tip);
     assert!(!manual.join("later.txt").exists());
 }
 
 #[test]
-fn sync_update_merges_the_remote_main_into_a_clean_task_worktree() {
+fn sync_update_merges_the_remote_dev_into_a_clean_task_worktree() {
     let mut fx = Fixture::new();
     let main = fx.main.clone();
     let alpha = fx.start("alpha");
@@ -1720,7 +1796,7 @@ fn sync_update_merges_the_remote_main_into_a_clean_task_worktree() {
 
     fx.agent(&main, &["sync", "--update", "--owner", "tester"])
         .ended(0)
-        .saying("merged origin/main into it");
+        .saying("merged origin/dev into it");
     let now = fx.tip(&alpha, "HEAD").unwrap();
     // A merge with both histories as parents: nothing was rebased.
     let parents = fx.git(&alpha, &["rev-list", "--parents", "-1", "HEAD"]);
@@ -1744,11 +1820,11 @@ fn sync_update_takes_back_a_merge_that_conflicts() {
     let main = fx.main.clone();
     let alpha = fx.start("alpha");
     let tip = fx.commit(&alpha, "README.md", "from the task\n", "Change the readme");
-    let fresh = fx.advance_remote("README.md", "from main\n");
+    let fresh = fx.advance_remote("README.md", "from dev\n");
 
     fx.agent(&main, &["sync", "--update", "--owner", "tester"])
         .ended(1)
-        .saying("not updated: merging origin/main conflicts in README.md")
+        .saying("not updated: merging origin/dev conflicts in README.md")
         .saying("the merge was aborted and the worktree is as it was");
     assert_eq!(fx.tip(&alpha, "HEAD"), Some(tip));
     assert_eq!(fx.head_of(&alpha), "refs/heads/task/alpha");
@@ -1786,7 +1862,7 @@ fn sync_update_does_not_touch_a_worktree_with_uncommitted_changes() {
     std::fs::remove_file(alpha.join("notes.txt")).unwrap();
 
     // So is a worktree that is not on its branch: detached, or on another
-    // branch, into which main would otherwise be merged.
+    // branch, into which dev would otherwise be merged.
     fx.git(&alpha, &["checkout", "--quiet", "--detach"]);
     fx.agent(&main, &["sync", "--update", "--owner", "tester"])
         .ended(1)
@@ -1829,11 +1905,11 @@ fn sync_update_leaves_a_merged_task_for_finish() {
     let main = fx.main.clone();
     let task = fx.merged_task("alpha");
 
-    // After a squash the branch is ahead of main and behind it. Merging main
+    // After a squash the branch is ahead of dev and behind it. Merging dev
     // into it would put a commit on it that no pull request merged.
     fx.agent(&main, &["sync", "--update", "--owner", "tester"])
         .ended(0)
-        .saying("task alpha (task/alpha): 1 commit ahead of origin/main, 1 commit behind")
+        .saying("task alpha (task/alpha): 1 commit ahead of origin/dev, 1 commit behind")
         .saying("not updated: pull request #1 has merged this branch");
     fx.assert_kept("alpha", &task.head);
 
@@ -1899,7 +1975,7 @@ fn status_reports_tasks_and_the_worktrees_of_others() {
             "-b",
             "task/manual",
             "../checkout-manual",
-            "origin/main",
+            "origin/dev",
         ],
     );
     write(&alpha.join("notes.txt"), "not committed\n");
@@ -1909,12 +1985,12 @@ fn status_reports_tasks_and_the_worktrees_of_others() {
     let said = outcome.text();
     for words in [
         "main checkout  ",
-        "on main at ",
-        ", 0 ahead of origin/main and 0 behind, clean",
+        "on dev at ",
+        ", 0 ahead of origin/dev and 0 behind, clean",
         "task alpha  ",
         "branch task/alpha, owner tester, started ",
         "on task/alpha at ",
-        ", 1 ahead of origin/main and 0 behind, not clean (1 changed or untracked)",
+        ", 1 ahead of origin/dev and 0 behind, not clean (1 changed or untracked)",
         "pull request: none; `cargo xtask agent submit` in the worktree opens one",
         "task beta  ",
         "checkout-manual",
