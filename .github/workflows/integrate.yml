@@ -20,7 +20,7 @@ name: Integrate
 # comes from the event reaches the script through the environment and is
 # never substituted into the script.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - unlabeled
       - converted_to_draft
@@ -42,6 +42,10 @@ concurrency:
 jobs:
   integrate:
     name: integrate
+    # Metadata only. Never check out task code or manage a promotion here.
+    if: >-
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      startsWith(github.event.pull_request.head.ref, 'task/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -58,7 +62,7 @@ jobs:
           set -euo pipefail
 
           # Where a pull request comes from is in the event. Whether it is
-          # open, a draft, labelled, based on main, set to merge or queued
+          # open, a draft, labelled, based on dev, set to merge or queued
           # can have changed since the event, so those are read now: the
           # decision is about the pull request as it is.
           state="$(gh pr view "$PR_URL" --json state --jq .state)"
@@ -84,8 +88,8 @@ jobs:
             task/*) ;;
             *) reasons+=("its head is not a task/* branch") ;;
           esac
-          if [ "$base" != "main" ]; then
-            reasons+=("it does not go into main")
+          if [ "$base" != "dev" ]; then
+            reasons+=("it does not go into dev")
           fi
           if [ "$draft" != "false" ]; then
             reasons+=("it is a draft")

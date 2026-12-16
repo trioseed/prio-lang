@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value as Json;
 
 use super::git::{Git, shown_lines};
-use super::{MAIN, REMOTE};
+use super::{DEV, REMOTE};
 
 /// Where a pull request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,13 +75,13 @@ impl PullRequest {
 
 /// What the commands need from the remote repository.
 pub trait Forge {
-    /// The pull request from a branch of this repository into the main
-    /// branch. A branch can have had several: the open one stands for it, or
+    /// An open pull request to a different base must be seen, not duplicated.
+    /// A branch can have had several: the open one stands for it, or
     /// else a merged one, or else a closed one; the newest of a kind.
     fn pull_request_for_branch(&mut self, branch: &str) -> Result<Option<PullRequest>, String>;
 
     /// Opens a pull request from a branch, which is already on the remote,
-    /// into the main branch.
+    /// into the development branch.
     fn create_pull_request(
         &mut self,
         branch: &str,
@@ -97,7 +97,7 @@ pub trait Forge {
 
     /// Asks the forge to merge a pull request once its required checks have
     /// passed, provided its head is still `head`; with a merge queue on the
-    /// main branch, that is when it enters the queue. The request is made
+    /// development branch, that is when it enters the queue. The request is made
     /// with the caller's own credentials: integrating is the author's
     /// decision, and the repository's workflows can only take it back.
     fn enable_auto_merge(&mut self, number: u64, head: &str) -> Result<(), String>;
@@ -105,6 +105,9 @@ pub trait Forge {
     /// The commit a branch of the remote is at now; `None` when the remote
     /// has no such branch.
     fn remote_branch_tip(&mut self, branch: &str) -> Result<Option<String>, String>;
+
+    /// An open stack must keep its base.
+    fn has_dependents(&mut self, branch: &str) -> Result<bool, String>;
 
     /// Deletes a branch of the remote, provided it is still at
     /// `expected_tip`. A branch that has moved is an error and stays.
@@ -262,6 +265,9 @@ impl GhForge {
         )?;
         let value: Json =
             serde_json::from_str(&text).map_err(|e| format!("gh printed no JSON: {e}"))?;
+        if value["isCrossRepository"] != false {
+            return Err("expected a pull request from this repository".into());
+        }
         pull_request(&value)
     }
 }
@@ -277,8 +283,6 @@ impl Forge for GhForge {
                 &repository,
                 "--head",
                 branch,
-                "--base",
-                MAIN,
                 "--state",
                 "all",
                 "--limit",
@@ -290,8 +294,16 @@ impl Forge for GhForge {
         )?;
         let pulls = own_pull_requests(&text)?
             .into_iter()
-            .filter(|pull| pull.head_ref == branch && pull.base_ref == MAIN)
-            .collect();
+            .filter(|pull| pull.head_ref == branch)
+            .collect::<Vec<_>>();
+        if pulls
+            .iter()
+            .filter(|pull| pull.state == State::Open)
+            .count()
+            > 1
+        {
+            return Err("multiple open pull requests for one task; reconcile their bases".into());
+        }
         Ok(select(pulls))
     }
 
@@ -311,7 +323,7 @@ impl Forge for GhForge {
             "--head",
             branch,
             "--base",
-            MAIN,
+            DEV,
             "--title",
             title,
             "--body-file",
@@ -385,6 +397,30 @@ impl Forge for GhForge {
 
     fn remote_branch_tip(&mut self, branch: &str) -> Result<Option<String>, String> {
         self.git.remote_branch_tip(&self.dir, REMOTE, branch)
+    }
+
+    fn has_dependents(&mut self, branch: &str) -> Result<bool, String> {
+        let repository = self.repository()?;
+        let text = self.gh(
+            &[
+                "pr",
+                "list",
+                "--repo",
+                &repository,
+                "--base",
+                branch,
+                "--state",
+                "open",
+                "--limit",
+                "1",
+                "--json",
+                "number",
+            ],
+            None,
+        )?;
+        let pulls: Vec<Json> = serde_json::from_str(&text)
+            .map_err(|e| format!("gh printed no pull request list: {e}"))?;
+        Ok(!pulls.is_empty())
     }
 
     fn delete_remote_branch(&mut self, branch: &str, expected_tip: &str) -> Result<(), String> {

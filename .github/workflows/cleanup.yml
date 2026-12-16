@@ -12,19 +12,22 @@ name: Cleanup
 # comes from the event reaches the script through the environment and is
 # never substituted into the script.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - closed
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   cleanup:
     name: cleanup
     if: >-
       github.event.pull_request.merged == true &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      (github.event.pull_request.base.ref == 'dev' ||
+       (github.event.repository.default_branch == 'main' && github.event.pull_request.base.ref == 'main')) &&
       startsWith(github.event.pull_request.head.ref, 'task/')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -41,7 +44,7 @@ jobs:
 
           # The branch name becomes part of an API address and of what this
           # job prints. A name with any other character is not handled.
-          if ! [[ "$BRANCH" =~ ^task/[A-Za-z0-9._/-]+$ ]]; then
+          if ! [[ "$BRANCH" =~ ^task/[a-z0-9][a-z0-9-]*$ ]]; then
             echo "::notice::The merged branch has a name this job does not put into an address; it was kept."
             exit 0
           fi
@@ -65,13 +68,23 @@ jobs:
             exit 0
           fi
 
-          # The API cannot delete on a condition, so a push that lands
-          # between the answer above and this request is not seen here.
-          if answer="$(gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" 2>&1)"; then
-            echo "Deleted the branch $BRANCH, which was at the merged commit $MERGED_SHA."
-          elif grep -q 'Reference does not exist' <<<"$answer"; then
-            echo "The branch $BRANCH is already gone."
-          else
+          dependents="$(gh api "repos/$REPO/pulls?state=open&base=$BRANCH&per_page=1" --jq 'length')"
+          if [ "$dependents" != 0 ]; then
+            echo "::notice::Keeping $BRANCH as the base of another pull request."
+            exit 0
+          fi
+
+          # Use the same compare-and-delete as agent finish. A REST delete
+          # after a separate read could discard an intervening push.
+          git init --quiet --bare "$RUNNER_TEMP/cleanup"
+          ref="refs/heads/$BRANCH"
+          if git -C "$RUNNER_TEMP/cleanup" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push --force-with-lease="$ref:$MERGED_SHA" "$GITHUB_SERVER_URL/$REPO.git" ":$ref"; then
+            echo "Deleted $BRANCH at the merged commit $MERGED_SHA."
+          elif answer="$(gh api "repos/$REPO/git/ref/heads/$BRANCH" 2>&1)"; then
+            echo "::error::Conditional deletion failed. The branch was kept."
+            exit 1
+          elif ! grep -q 'HTTP 404' <<<"$answer"; then
             echo "$answer" >&2
             exit 1
           fi

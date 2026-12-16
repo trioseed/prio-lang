@@ -10,6 +10,9 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 cargo xtask <command>
 
+  candidate
+        Validate the checked-out pull request or merge queue event in CI.
+
   leak-check [--all | --range <revisions>] [--deny-file <path>]
         Scan what Git stores and would send for private material.
         By default: the commits on HEAD that origin/main does not have, and
@@ -39,6 +42,7 @@ fn main() -> ExitCode {
     let command = args.remove(0);
     let result = match command.as_str() {
         "agent" => agent::run(&args),
+        "candidate" if args.is_empty() => agent::candidate::run(),
         "leak-check" => leak::run(&args),
         "licenses" => licenses::run(&args),
         "unicode" => unicode::run(&args),
