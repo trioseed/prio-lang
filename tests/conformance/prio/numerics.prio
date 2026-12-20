@@ -1,0 +1,28 @@
+# Conformance: numerical validation and disabled backend
+
+prio: 0.0.3
+namespace: conformance.prio
+
+## subagent numerics_validation
+version: 0.1.0
+purpose: Matrix validation precedes backend selection
+entry: main
+capabilities: ["numerics.run:matmul_f64"]
+
+## script main
+```lua
+function main()
+  local ok, err = pcall(function() return numerics.matmul_f64({}, {}) end)
+  print(ok, err.kind)
+  local a = {shape = {1, 1}, data = {1.0}}
+  local ran, failure = pcall(function() return numerics.matmul_f64(a, a) end)
+  print(ran, failure.kind)
+end
+```
+
+## record expect
+stdout:
+```text
+false	numerics.invalid
+false	numerics.unavailable
+```

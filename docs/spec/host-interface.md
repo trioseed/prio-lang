@@ -1,6 +1,6 @@
 # The host interface
 
-Interface version 0.0.7, protocol version 1. This document is normative for the
+Interface version 0.0.8, protocol version 1. This document is normative for the
 boundary between a compiled Prio program and its host. The single definition
 of the function list is `crates/prio-rt/src/api.rs`; this document describes
 it.
@@ -21,6 +21,12 @@ the host does not hand it.
 | `agent.*` | Implemented with two adapters: `disabled` (the default; every call fails with `agent.unavailable`) and a recorded `fixture` for tests. There is no adapter for a live system: see [Orin integration](../orin.md). |
 | `index.*` | Implemented with a host-owned PostgreSQL store across runs. Filesystem scans use a granted root. GitHub acquisition is covered by scripted transport fixtures. Operator workers acquire pinned local Git sources. |
 
+## Numerical operations
+
+`numerics.matmul_f64(a, b)` is an optional read of a configured backend. It requires
+`numerics.run:matmul_f64` on every call. See the [numerical contract](numerics.md)
+for matrix layout, precision, limits, worker protocol and failures.
+
 ## Protocol
 
 The program's standard input and output are the channel. Each message is one
@@ -28,7 +34,7 @@ line of JSON. The program speaks first.
 
 | From | Message | Reply |
 | --- | --- | --- |
-| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.7"}` | The input, or a refusal |
+| program | `{"op":"hello","protocol":1,"build":KEY,"interface":"0.0.8"}` | The input, or a refusal |
 | program | `{"op":"call","fn":NAME,"args":[…]}` | A result |
 | program | `{"op":"print","text":TEXT}` | none |
 | program | `{"op":"finish","ok":true,"values":[…]}` | none |
@@ -89,6 +95,7 @@ declaring it.
 | `index.query` | Read a retained Index source | `namespace/source` |
 | `index.history` | Read retained revisions and evidence for a source | `namespace/source` |
 | `git.read` | Observe a host-bound Git checkout | Checkout ID |
+| `numerics.run:matmul_f64` | Run the pinned matrix worker | Exact operation only |
 | `git.content` | Read a host-bound exact local Git commit selection | Exact content binding ID |
 | `index.write` | Scanning sources, storing declarations and rebuilding derived data | — |
 | `fs.read:<directory>` | Indexing files under a directory | A path; covers everything inside it |
@@ -491,8 +498,8 @@ stores for data that must be isolated from different index readers.
 
 #### Retained Index reads and reconciliation
 
-The compatibility versions `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3`, `0.0.2`
-and `0.2` remain accepted. The current interface is `0.0.7` over wire protocol `1`.
+The compatibility versions `0.0.7`, `0.0.6`, `0.0.5`, `0.0.4`, `0.0.3`, `0.0.2`
+and `0.2` remain accepted. The current interface is `0.0.8` over wire protocol `1`.
 
 | Function | Capability | Result |
 | --- | --- | --- |
@@ -1076,6 +1083,7 @@ a host refuses a program built for another version rather than guess.
 | 0.0.5 | Pinned retained payload continuation reads. |
 | 0.0.6 | Read checked Prio declarations from supplied text with `parse.prio`. |
 | 0.0.7 | Acquire bounded, authorized local Git content from an exact commit. |
+| 0.0.8 | Optional sandboxed `numerics.matmul_f64` with an exact grant. |
 
 The interface version is independent of the document format, wire protocol,
 index schema and project milestones. See the [version map](../README.md#current-state).

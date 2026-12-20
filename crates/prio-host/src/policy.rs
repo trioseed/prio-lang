@@ -124,7 +124,7 @@ impl Capabilities {
             if held_class != class {
                 return false;
             }
-            if class == "git.content" {
+            if matches!(class, "git.content" | "numerics.run") {
                 return argument.is_some() && held_argument.as_deref() == argument;
             }
             match (held_argument, argument) {

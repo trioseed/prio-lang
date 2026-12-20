@@ -144,6 +144,7 @@ package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or
 | Rust generation, pinned-rustc compilation, assembly, build manifest | Implemented |
 | Rust compiler findings mapped back to Prio source | Implemented |
 | Host protocol, capability checks, sandbox, limits, cancellation | Implemented |
+| [Fortran matrix multiplication](docs/spec/numerics.md) | Optional operator-pinned worker for dense binary64 matrices |
 | Conformance suite, compared with reference Lua 5.4 | Implemented |
 | Canonical formatter (`prio fmt`), `prio inspect`, subagent discovery (`prio agents`) | Implemented |
 | PostgreSQL access through the host, migrations | Implemented, with verified TLS for configured TCP connections |
