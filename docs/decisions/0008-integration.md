@@ -57,9 +57,9 @@ points to `d42204ae15c8219f015a756aa1af88c65d35cf4c`.
    use `prio` on PATH. Run both `scripts/check.sh` scripts and Typography's
    `scripts/test-resolver.py` with the stable binary. Pin installations
    to `main` or a reviewed commit and lock reproducible inputs.
-6. Only after qualification, change the default under maintainer control.
-   [Force-push restrictions](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#block-force-pushes)
-   can prevent this change. Stop if it would need a bypass. Recheck
+6. Set `main` as the public default after both branch roles work independently
+   of the default. Keep all task pull requests explicitly based on `dev`.
+   Stop if changing the default requires a bypass. Recheck
    `git ls-remote --symref origin HEAD refs/heads/main refs/heads/dev`,
    `gh api repos/{owner}/{repo}/rules/branches/BRANCH` for each branch,
    the rulesets, queue and cleanup settings. Refresh clones with
