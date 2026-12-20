@@ -125,11 +125,13 @@ PostgreSQL index.
 ## Installing
 
 ```console
-$ nix profile install github:trioseed/prio-lang
+$ nix profile install github:trioseed/prio-lang/main
 $ prio version
 ```
 
-installs `prio` together with what it needs at run time on its own search
+installs the stable `main` revision. For reproducible installs replace
+`main` with the full verified commit ID. The package supplies `prio`
+and what it needs at run time on its own search
 path: the pinned rustc, a C compiler and a static C library, bubblewrap,
 `prlimit` and PostgreSQL. From a checkout, `nix build .#prio` builds the same
 package. Compiled runtimes are cached in `$XDG_CACHE_HOME/prio` (or

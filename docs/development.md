@@ -128,12 +128,18 @@ tests              conformance programs and diagnostics cases
 
 ## Integration
 
-`main` is protected. Nothing is pushed to it directly: changes arrive as pull
-requests and enter through the **merge queue**, which runs the required check
-on the combination that will become `main` before it merges.
+[Issue #24](https://github.com/trioseed/prio-lang/issues/24) proposes a
+protected development queue on `dev` and a stable queue on `main`. See
+[the decision and cutover checks](decisions/0008-integration.md) before
+using this workflow. Activation requires a maintainer and live evidence.
+The last readback had only `main`. The current queue can land the bootstrap
+PR from a `task/*` branch, including a public fork reviewed by a maintainer,
+while `main` is the default and `dev` is absent.
 
-This section is the repository's integration policy. `cargo xtask agent`
-implements the local half; `.github/workflows/` implements the rest.
+The steps below apply after activation. During cutover, pause submissions.
+`start`, `submit` and `sync` check the remote default and stop unless it is
+`dev`. Check existing tasks with their owners before switching the primary
+checkout to `dev`. A stale checkout must never submit a task to stable.
 
 ### A task
 
@@ -141,14 +147,14 @@ One task is one branch `task/<name>` in one worktree, owned by whoever
 started it.
 
 ```console
-$ cargo xtask agent start <name>     # fetch, branch from origin/main, add a worktree
+$ cargo xtask agent start <name>     # fetch, branch from origin/dev, add a worktree
 $ cargo xtask agent submit           # push, open the pull request, mark it for integration
 $ cargo xtask agent finish           # after the merge: verify, then clean up
-$ cargo xtask agent sync             # bring local main and worktrees up to date
+$ cargo xtask agent sync             # bring local dev and worktrees up to date
 $ cargo xtask agent status           # tasks, their pull requests and what is safe to do
 ```
 
-`start` always begins from a freshly fetched `origin/main`. It records who
+`start` always begins from a freshly fetched `origin/dev`. It records who
 owns the task in the worktree's private Git directory (not in the tree), and
 marks the worktree as disposable and created by this tooling. The worktree is
 made beside the main checkout, in a directory that has the name of the main
@@ -159,53 +165,63 @@ checkout's with `-<name>` after it. The owner is the label given with
 `submit` refuses a worktree it did not start, one that is not on its task's
 branch, and one that is not clean. With `--draft` it opens a draft and does
 not mark it. Pull requests are read and written through the GitHub command
-line, `gh`, which has to be installed and signed in.
+line, `gh`, which has to be installed and signed in. Run `cargo xtask
+leak-check` before pushing. Its default range still starts at `origin/main`
+so it also covers development changes awaiting promotion.
 
 ### Which pull requests are integrated automatically
 
-A pull request is **eligible** when all of these hold:
+For a completed task in this repository, answer any changes requested,
+then use `cargo xtask agent submit`. It marks the open `task/*` → `dev` PR
+with `integrate`, checks its current route, label, draft status and head,
+and requests auto-merge for that SHA with the author's credentials.
+A fork contribution goes through maintainer review and queue admission
+without task automation. Reconcile a stacked or retargeted PR with its
+owner before submitting. Resolve the parent first and recheck the child
+diff, review and CI against its new base.
 
-1. its head is a `task/*` branch of this repository (not a fork);
-2. it is not a draft, and carries the label `integrate` — the author's
-   statement that the task is complete and the branch is no longer being
-   edited;
-3. no review requests changes.
+If the label is removed, a PR becomes a draft or its base changes,
+`integrate.yml` can withdraw task auto-merge and dequeue it. Check any
+warning and stop the merge if withdrawal failed. Both write workflows
+use default-branch code, inspect metadata only and ignore fork heads.
+Neither approves or queues a promotion.
 
-Nothing automatic checks the third condition: this repository requires no
-review, and no workflow reads reviews. A review that requests changes is
-answered before the label is set.
+### Exact candidates and promotion
 
-Integrating is the author's decision, and it is made with the author's own
-credentials: `cargo xtask agent submit` sets the label and enables auto-merge
-for the head it has just pushed. GitHub then adds the pull request to the
-merge queue as soon as the required check `verify` has passed on that head,
-runs `verify` again on the queued combination with the current `main` and
-whatever is ahead of it in the queue, and merges if that passes. A pull
-request that fails in the queue is removed from it; it is fixed on its branch
-and re-enters.
+`verify` runs without path filters on the PR test merge and again on the
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+`cargo xtask candidate` checks the checkout against the event SHA, ref and
+parents. A squash queue candidate has one parent, potentially the preceding
+queued change. A PR test merge has the base and head as parents. Pushing
+to a submitted branch can leave auto-merge enabled, so new inputs need
+fresh checks. A push or manual verification reports `source verification`.
+Neither publishes a release.
 
-The `integrate` workflow can only take that decision back. When the label is
-removed, the pull request becomes a draft or its base is changed, it disables
-auto-merge and, if the pull request is already queued, takes it out of the
-queue, or warns that it could not. It never enables anything: the
-repository's token, which every workflow run holds, cannot get a pull request
-merged that its author did not submit.
+To promote, hold changes on `dev` and open one explicit PR from this
+repository's `dev` to `main`. Obtain current approval from an eligible
+human other than the author. Resolve conversations before a maintainer
+queues it. The stable queue check ties its sole entry to the current
+approved PR, both branch tips and the exact queued commit. Both test
+merges and queue results must have the same tree as `dev`. If the route
+or inputs change, stop and obtain fresh evidence. Record the PR, review,
+base, head, test and queue SHAs, trees, producer and successful run links.
+Confirm the landed tree, stable push verification and continuous retention
+of `dev` before resuming work. Follow the [repeat promotion
+procedure](decisions/0008-integration.md#repeat-promotions) before the
+next batch.
 
-A push to a submitted branch leaves it submitted: auto-merge stays enabled,
-and what can enter the queue is the new head, which has to pass `verify` on
-its own and again in the queue. Integration evidence therefore always applies
-to one head and one base. `agent submit` is the way to push a submitted
-branch; to stop it instead, remove the label.
-
-The required check is one job with a stable name, `verify`. It is never
-skipped, weakened or made non-blocking to get something merged. No one merges
-with an administrator override.
+Only a separately authorized maintainer may tag or publish. Create a tag
+from the verified landed `main` SHA and confirm its peeled commit with
+`git rev-parse 'TAG^{commit}'`. Never rely on the moving default. The
+existing package, milestone and format [version labels](decisions/0007-three-part-version-labels.md)
+remain independent.
 
 ### After a merge
 
 The `cleanup` workflow deletes the remote branch of a merged pull request if
-it is a `task/*` branch and its tip is still the commit that was merged. A
-branch that received commits after the merge is left alone and reported.
+it is a same-repository `task/*` branch, it has no open dependent PR and
+its tip still equals the merged head. The conditional deletion cannot
+remove later commits. Both long-lived branches stay in place.
 
 `cargo xtask agent finish`, run by the task's owner, does the local half and
 treats its four steps as separate operations, each with its own precondition.
@@ -213,10 +229,10 @@ They are taken in this order:
 
 | Step | Precondition |
 | --- | --- |
-| Confirm the merge | The pull request is merged into `main`, its merge commit is on `origin/main` after a fetch, and the head that was merged is the local branch's tip. Squash and rebase merges are recognised from the pull request's record, not from ancestry. |
-| Delete the remote branch | It is still at the head that was merged. A branch that is gone already is noted, and so is one that goes while `finish` is deleting it: the `cleanup` workflow deletes it at the same time. A branch that has moved is left alone, and one that is still there after a deletion failed is kept; then the steps after this one are not taken. |
+| Confirm the merge | The pull request is merged into `dev`, its merge commit is on `origin/dev` after a fetch, and the head that was merged is the local branch's tip. Squash and rebase merges are recognised from the pull request's record, not from ancestry. |
+| Delete the remote branch | No open PR depends on it. It is at the merged tip or already gone, including a concurrent deletion by `cleanup`. Stop if it moved or deletion failed and the branch remains. |
 | Remove the worktree | The worktree was created by this tooling and is marked disposable; it is on the task's branch; it has no uncommitted change, none that Git was told to overlook, no untracked file, and no ignored file other than build output (`target/`), which is deleted first. |
-| Delete the local branch | The merge is confirmed, so the branch holds nothing that is not on `main`, and it has not moved since. |
+| Delete the local branch | The merge is confirmed, so the branch holds nothing that is not on `dev`, and it has not moved since. |
 
 The worktree goes before the local branch, because Git does not delete a
 branch that is checked out. If a precondition fails, the step and those after
@@ -225,10 +241,10 @@ and never cleans: a worktree that holds anything it cannot account for stays
 where it is, and its branch with it. With `--keep-worktree` the last two
 steps are not taken.
 
-`cargo xtask agent sync` fetches, fast-forwards the local `main` when its
-checkout is on `main` and clean, and reports for each remaining task how far
+`cargo xtask agent sync` fetches, fast-forwards the local `dev` when its
+checkout is on `dev` and clean, and reports for each remaining task how far
 it is behind. It updates a task branch only when asked (`--update`), by
-merging `origin/main` into it, and only in a clean worktree the caller owns:
+merging `origin/dev` into it, and only in a clean worktree the caller owns:
 one whose recorded owner is the caller's. A task whose pull request is merged
 or marked for integration is not updated, because its branch is no longer
 edited. A merge that conflicts is aborted and the worktree is left as it was.
@@ -242,16 +258,6 @@ evidence (the run, the logs) is kept, the task is corrected on its branch,
 and work that depends on it waits. Nothing is integrated on top of an
 unresolved failure.
 
-### Why it is built this way
-
-- The merge queue tests the combination that will exist, so two changes that
-  each pass alone cannot break `main` together.
-- Auto-merge is enabled by the author, with the author's own credentials, and
-  never by a workflow. No credential is stored in the repository, and the
-  token a workflow run holds cannot merge anything; it can only take a pull
-  request out. This also keeps the checks running: events caused by that
-  token start no workflows, whereas the queue's `merge_group` event for a
-  pull request its author put in starts `verify` on the queued combination,
-  which is why `verify` runs on `pull_request` and on `merge_group`.
-- Branch deletion is conditional on the tip, so work pushed after a merge is
-  never lost to cleanup.
+No one merges with an administrator override. Never skip or weaken a
+required check to obtain a merge. The [proposed exception](decisions/0008-integration.md#exceptions)
+does not grant authority.

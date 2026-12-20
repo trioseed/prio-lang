@@ -2,29 +2,60 @@ name: CI
 
 # One job with a stable name, `verify`, is the required check. It runs for
 # pull requests and for the merge queue, so that what is merged was tested as
-# the combination that becomes main.
+# the combination that lands. A push or dispatch cannot stand in for either.
 on:
   pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   merge_group:
+    types: [checks_requested]
   push:
-    branches: [main]
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
-    name: verify
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'verify' || 'source verification' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # merge_group names the candidate, not its source PR. Read the queue
+      # before checkout and keep the read token out of all repository code.
+      - name: Read the stable queue
+        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' && github.event.repository.default_branch == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" -f query='
+            query($owner: String!, $name: String!) {
+              repository(owner: $owner, name: $name) {
+                nameWithOwner defaultBranchRef { name }
+                dev: ref(qualifiedName: "refs/heads/dev") { target { oid } }
+                mergeQueue(branch: "main") {
+                  entries(first: 2) {
+                    totalCount
+                    nodes {
+                      baseCommit { oid } headCommit { oid }
+                      pullRequest {
+                        state isDraft isCrossRepository reviewDecision
+                        baseRefName baseRefOid headRefName headRefOid
+                      }
+                    }
+                  }
+                }
+              }
+            }' --jq '.data.repository' > "$RUNNER_TEMP/main-queue.json"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           # The leak check reads history, not only the tip.
           fetch-depth: 0
@@ -38,6 +69,10 @@ jobs:
 
       - name: Toolchain
         run: nix develop --command bash -c 'rustc -V && cargo -V && lua -v && postgres -V && bwrap --version && prlimit -V'
+
+      - name: Check route and exact candidate
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: nix develop --command cargo run --locked --quiet --package xtask -- candidate
 
       - name: Format
         run: nix develop --command cargo fmt --all -- --check

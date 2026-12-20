@@ -4,7 +4,8 @@
 
 This is `trioseed/prio-lang`, the public repository of the Prio
 language: its document format, compiler, runtime, host and their
-specifications. `main` is the source-authority branch. Read
+specifications. `main` is the stable source. Check the [migration
+status](docs/development.md#integration) before starting a task. Read
 [README.md](README.md) and [docs/architecture.md](docs/architecture.md) before
 meaningful work, and the specification of whatever you change under
 [docs/spec/](docs/spec/).
@@ -89,8 +90,10 @@ for every new diagnostic.
 ## Work and integration
 
 Work happens on a task branch in its own worktree and arrives as a pull
-request. `main` is protected: changes enter through the merge queue after the
-required checks pass on the queued combination. The repository's integration
+request. After activation, integrate tasks into `dev` through the merge
+queue. Only this repository's `dev` can promote to `main`, with independent
+human approval and fresh `verify` on the queued result. Agents cannot
+approve or bypass this process. The repository's integration
 policy, including which pull requests are integrated automatically and when a
 branch or worktree may be removed, is in
 [docs/development.md](docs/development.md#integration); `cargo xtask agent`
@@ -100,7 +103,7 @@ Pull requests state the work object, who did the work (a person, or an agent
 session and the person who started it), the authority it acted under, what was
 verified and what was not. Do not add attribution trailers to commits.
 
-Never force-push `main`, weaken a required check to get a merge, or rewrite
+Never force-push `main` or `dev`, weaken a required check to get a merge, or rewrite
 another agent's branch. If integration or post-merge verification fails, keep
 the evidence and fix the task; do not integrate dependent work on top.
 

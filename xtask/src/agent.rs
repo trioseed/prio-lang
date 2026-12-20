@@ -2,7 +2,7 @@
 //!
 //! The policy is `docs/development.md#integration`. One task is one branch
 //! `task/<name>` in one worktree. `start` makes both from a freshly fetched
-//! `origin/main`; `submit` pushes the branch and opens its pull request;
+//! `origin/dev`; `submit` pushes the branch and opens its pull request;
 //! `finish` cleans up after the merge; `sync` brings checkouts up to date;
 //! `status` reports.
 //!
@@ -12,6 +12,7 @@
 //! The exit status is 0 when the command did what it was asked, 1 when it
 //! stopped, and 2 when the command line cannot be understood.
 
+pub mod candidate;
 mod forge;
 mod git;
 mod record;
@@ -30,7 +31,7 @@ use record::{CREATED_BY, TaskName, TaskRecord};
 pub const REMOTE: &str = "origin";
 
 /// The branch that tasks start from and are merged into.
-pub const MAIN: &str = "main";
+pub const DEV: &str = "dev";
 
 /// The label that marks a pull request for integration.
 const LABEL: &str = "integrate";
@@ -57,7 +58,7 @@ pub const USAGE: &str = "  agent <command>
         The local half of the integration policy (docs/development.md).
 
         start <name> [--owner <label>]
-              Fetch, then create the branch task/<name> from origin/main in
+              Fetch, then create the branch task/<name> from origin/dev in
               a new worktree beside the main checkout. Prints its path.
         submit [--title <text>] [--body-file <path>] [--draft]
               In a task worktree: push the branch, open its pull request and
@@ -66,8 +67,8 @@ pub const USAGE: &str = "  agent <command>
               After the merge: confirm it, then delete the remote branch,
               the worktree and the local branch, each on its own condition.
         sync [--update] [--owner <label>]
-              Fetch, fast-forward a clean main checkout, and report how far
-              each task is behind. With --update: merge origin/main into the
+              Fetch, fast-forward a clean dev checkout, and report how far
+              each task is behind. With --update: merge origin/dev into the
               caller's clean task worktrees, except where the pull request
               is merged or marked for integration.
         status
@@ -120,8 +121,8 @@ fn branch_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
-fn remote_main() -> String {
-    format!("refs/remotes/{REMOTE}/{MAIN}")
+fn remote_dev() -> String {
+    format!("refs/remotes/{REMOTE}/{DEV}")
 }
 
 /// A branch reference without its prefix, for a person.
@@ -516,12 +517,24 @@ impl<'a> Session<'a> {
             })
     }
 
-    /// Fetches, and returns the commit `origin/main` is at afterwards.
+    /// The local origin/HEAD can outlive a migration. Check the advertised
+    /// default before creating work, submitting it or updating checkouts.
+    fn require_dev(&self, dir: &Path) -> Result<(), String> {
+        let refs = self
+            .git
+            .run(dir, &["ls-remote", "--symref", REMOTE, "HEAD"])?;
+        if !refs.lines().any(|line| line == "ref: refs/heads/dev\tHEAD") {
+            return Err("origin does not advertise dev as its default; check the migration".into());
+        }
+        Ok(())
+    }
+
+    /// Fetches, and returns the commit `origin/dev` is at afterwards.
     fn fetch(&mut self, main: &Path) -> Result<String, String> {
         self.git.run(main, &["fetch", "--prune", REMOTE])?;
         self.git
-            .commit(main, &remote_main())?
-            .ok_or_else(|| format!("{REMOTE} has no branch {MAIN} after a fetch"))
+            .commit(main, &remote_dev())?
+            .ok_or_else(|| format!("{REMOTE} has no branch {DEV} after a fetch"))
     }
 
     // ---- start ----------------------------------------------------------
@@ -540,9 +553,10 @@ impl<'a> Session<'a> {
         };
         let path = parent.join(format!("{directory}-{name}"));
 
+        self.require_dev(&main)?;
         let base = self.fetch(&main)?;
         self.say(format!(
-            "fetched {REMOTE}: {REMOTE}/{MAIN} is at {}",
+            "fetched {REMOTE}: {REMOTE}/{DEV} is at {}",
             short(&base)
         ));
         if self.git.commit(&main, &branch_ref(&branch))?.is_some() {
@@ -561,7 +575,7 @@ impl<'a> Session<'a> {
             return Err(format!("{} already exists", shown_path(&path)));
         }
 
-        // `--no-track`: the task branch is not a local name for main, and
+        // `--no-track`: the task branch is not a local name for dev, and
         // gets its own upstream when it is submitted.
         self.git.run(
             &main,
@@ -659,13 +673,10 @@ impl<'a> Session<'a> {
             .git
             .commit(path, &reference)?
             .ok_or_else(|| format!("the branch {branch} has no commit"))?;
-        // What origin/main was at the last fetch is enough to tell a branch
-        // that has nothing on it.
-        if self.git.commit(path, &remote_main())?.is_some()
-            && self.git.distance(path, &remote_main(), &reference)?.0 == 0
-        {
+        self.require_dev(path)?;
+        if self.git.distance(path, &remote_dev(), &reference)?.0 == 0 {
             return Err(format!(
-                "{branch} has no commit that {REMOTE}/{MAIN} lacks: there is nothing to submit"
+                "{branch} has no commit that {REMOTE}/{DEV} lacks: there is nothing to submit"
             ));
         }
         let body = match body_file {
@@ -689,6 +700,15 @@ impl<'a> Session<'a> {
         }
 
         let existing = self.forge.pull_request_for_branch(branch)?;
+        if let Some(pull) = &existing
+            && pull.state == State::Open
+            && pull.base_ref != DEV
+        {
+            return Err(format!(
+                "pull request #{} does not target dev; reconcile it before submitting",
+                pull.number
+            ));
+        }
         if let Some(pull) = &existing
             && pull.state == State::Merged
             && pull.head_sha == tip
@@ -727,7 +747,7 @@ impl<'a> Session<'a> {
                     .forge
                     .create_pull_request(branch, &title, &body, draft)?;
                 self.say(format!(
-                    "opened {}pull request #{} into {MAIN}: {}",
+                    "opened {}pull request #{} into {DEV}: {}",
                     if draft { "draft " } else { "" },
                     pull.number,
                     shown(&title)
@@ -740,6 +760,9 @@ impl<'a> Session<'a> {
                 pull
             }
         };
+        if pull.state != State::Open || pull.head_ref != branch || pull.base_ref != DEV {
+            return Err("task pull request changed route; nothing marked for integration".into());
+        }
         if draft {
             self.say(if pull.draft {
                 format!(
@@ -798,18 +821,25 @@ impl<'a> Session<'a> {
     /// A forge learns of a push a moment after it lands; auto-merge asked
     /// for before then would be refused, or would be for the head before.
     fn await_head(&mut self, branch: &str, tip: &str, pull: &PullRequest) -> Result<(), String> {
-        if pull.head_sha == tip {
-            return Ok(());
-        }
+        // Re-read even on a matching head. Retargeting, marking draft or
+        // removing the label does not change the head SHA.
         for attempt in 0..HEAD_WAIT_ATTEMPTS {
             if attempt > 0 && self.live {
                 std::thread::sleep(HEAD_WAIT_INTERVAL);
             }
-            if let Some(found) = self.forge.pull_request_for_branch(branch)?
-                && found.number == pull.number
-                && found.head_sha == tip
-            {
-                return Ok(());
+            if let Some(found) = self.forge.pull_request_for_branch(branch)? {
+                if found.number != pull.number
+                    || found.head_ref != branch
+                    || found.base_ref != DEV
+                    || found.state != State::Open
+                    || found.draft
+                    || !found.has_label(LABEL)
+                {
+                    return Err("task is no longer eligible for development auto-merge".into());
+                }
+                if found.head_sha == tip {
+                    return Ok(());
+                }
             }
         }
         Err(format!(
@@ -917,8 +947,8 @@ impl<'a> Session<'a> {
     }
 
     /// Step one. The evidence is the pull request's own record: after a
-    /// squash or a rebase the branch is no ancestor of main, and an ancestor
-    /// of main need not have been merged by this pull request.
+    /// squash or a rebase the branch is no ancestor of dev, and an ancestor
+    /// of dev need not have been merged by this pull request.
     fn confirm_merge(&mut self, main: &Path, branch: &str) -> Result<Merged, String> {
         let Some(tip) = self.git.commit(main, &branch_ref(branch))? else {
             return Err(format!("there is no local branch {branch}"));
@@ -939,9 +969,9 @@ impl<'a> Session<'a> {
                 pull.number, pull.state
             ));
         }
-        if pull.base_ref != MAIN {
+        if pull.base_ref != DEV {
             return Err(format!(
-                "pull request #{} was merged into {}, not into {MAIN}",
+                "pull request #{} was merged into {}, not into {DEV}",
                 pull.number,
                 shown(&pull.base_ref)
             ));
@@ -965,11 +995,11 @@ impl<'a> Session<'a> {
         if self.git.commit(main, merge_commit)?.is_none()
             || !self.git.test(
                 main,
-                &["merge-base", "--is-ancestor", merge_commit, &remote_main()],
+                &["merge-base", "--is-ancestor", merge_commit, &remote_dev()],
             )?
         {
             return Err(format!(
-                "the merge commit {} of pull request #{} is not on {REMOTE}/{MAIN}, which is at {} after a fetch",
+                "the merge commit {} of pull request #{} is not on {REMOTE}/{DEV}, which is at {} after a fetch",
                 short(merge_commit),
                 pull.number,
                 short(&remote_tip)
@@ -984,7 +1014,7 @@ impl<'a> Session<'a> {
             ));
         }
         self.say(format!(
-            "confirmed: pull request #{} is merged as {}, which is on {REMOTE}/{MAIN}, and the head it merged, {}, is the tip of {branch}",
+            "confirmed: pull request #{} is merged as {}, which is on {REMOTE}/{DEV}, and the head it merged, {}, is the tip of {branch}",
             pull.number,
             short(merge_commit),
             short(&tip)
@@ -997,6 +1027,11 @@ impl<'a> Session<'a> {
 
     /// Step two.
     fn delete_remote_branch(&mut self, branch: &str, merged: &Merged) -> Result<(), String> {
+        if self.forge.has_dependents(branch)? {
+            return Err(format!(
+                "{branch} is the base of an open pull request; it stays"
+            ));
+        }
         match self.forge.remote_branch_tip(branch)? {
             None => self.say(format!("remote branch: {REMOTE} has no {branch} any more")),
             Some(tip) if tip == merged.head => match self.forge.delete_remote_branch(branch, &tip) {
@@ -1200,9 +1235,10 @@ impl<'a> Session<'a> {
 
     fn sync(&mut self, update: bool, owner: &str) -> Result<(), String> {
         let layout = self.layout()?;
+        self.require_dev(&layout.main.path)?;
         let remote_tip = self.fetch(&layout.main.path)?;
         self.say(format!(
-            "fetched {REMOTE}: {REMOTE}/{MAIN} is at {}",
+            "fetched {REMOTE}: {REMOTE}/{DEV} is at {}",
             short(&remote_tip)
         ));
         // What goes wrong with one checkout is said and counted, and does
@@ -1245,27 +1281,27 @@ impl<'a> Session<'a> {
     }
 
     /// Fast-forwards the main checkout. Returns whether it is now at
-    /// `origin/main`, or ahead of it with nothing to fetch.
+    /// `origin/dev`, or ahead of it with nothing to fetch.
     fn forward_main(&mut self, main: &Worktree) -> Result<bool, String> {
         let path = main.path.as_path();
         let on = match self.git.head_branch(path)? {
-            Some(head) if head == branch_ref(MAIN) => None,
+            Some(head) if head == branch_ref(DEV) => None,
             Some(head) => Some(format!("it is on {}", shown(branch_name(&head)))),
             None => Some("its HEAD is detached".to_string()),
         };
         if let Some(elsewhere) = on {
             self.say(format!(
-                "main checkout: not fast-forwarded: {elsewhere}, not on {MAIN}"
+                "main checkout: not fast-forwarded: {elsewhere}, not on {DEV}"
             ));
             return Ok(false);
         }
-        let (ahead, behind) = self.git.distance(path, &remote_main(), "HEAD")?;
+        let (ahead, behind) = self.git.distance(path, &remote_dev(), "HEAD")?;
         if behind == 0 {
             self.say(if ahead == 0 {
-                format!("main checkout: {MAIN} is at {REMOTE}/{MAIN} already")
+                format!("main checkout: {DEV} is at {REMOTE}/{DEV} already")
             } else {
                 format!(
-                    "main checkout: {MAIN} has all of {REMOTE}/{MAIN}, and {} of its own",
+                    "main checkout: {DEV} has all of {REMOTE}/{DEV}, and {} of its own",
                     plural(ahead, "commit")
                 )
             });
@@ -1274,7 +1310,7 @@ impl<'a> Session<'a> {
         let changes = self.git.changes(path, false)?;
         if !changes.is_empty() {
             self.say(format!(
-                "main checkout: not fast-forwarded, though {} behind {REMOTE}/{MAIN}: it has uncommitted changes or untracked files:\n{}",
+                "main checkout: not fast-forwarded, though {} behind {REMOTE}/{DEV}: it has uncommitted changes or untracked files:\n{}",
                 plural(behind, "commit"),
                 listing(&changes, 5)
             ));
@@ -1282,24 +1318,24 @@ impl<'a> Session<'a> {
         }
         if ahead > 0 {
             self.say(format!(
-                "main checkout: not fast-forwarded: {MAIN} has {} that {REMOTE}/{MAIN} lacks and is {} behind it, which no fast-forward can join",
+                "main checkout: not fast-forwarded: {DEV} has {} that {REMOTE}/{DEV} lacks and is {} behind it, which no fast-forward can join",
                 plural(ahead, "commit"),
                 plural(behind, "commit")
             ));
             return Ok(false);
         }
-        if let Err(why) = self.git.run(path, &["merge", "--ff-only", &remote_main()]) {
+        if let Err(why) = self.git.run(path, &["merge", "--ff-only", &remote_dev()]) {
             self.say(format!("main checkout: not fast-forwarded: {why}"));
             return Ok(false);
         }
         self.say(format!(
-            "main checkout: fast-forwarded {MAIN} by {} to {REMOTE}/{MAIN}",
+            "main checkout: fast-forwarded {DEV} by {} to {REMOTE}/{DEV}",
             plural(behind, "commit")
         ));
         Ok(true)
     }
 
-    /// Reports one task and, when asked and allowed, merges `origin/main`
+    /// Reports one task and, when asked and allowed, merges `origin/dev`
     /// into it. Returns false when it was to be updated and was not.
     fn sync_task(
         &mut self,
@@ -1315,9 +1351,9 @@ impl<'a> Session<'a> {
             self.say(format!("task {}: its branch {branch} is gone", record.name));
             return Ok(!update);
         };
-        let (ahead, behind) = self.git.distance(path, &remote_main(), &reference)?;
+        let (ahead, behind) = self.git.distance(path, &remote_dev(), &reference)?;
         let report = format!(
-            "task {} ({branch}): {} ahead of {REMOTE}/{MAIN}, {} behind",
+            "task {} ({branch}): {} ahead of {REMOTE}/{DEV}, {} behind",
             record.name,
             plural(ahead, "commit"),
             plural(behind, "commit")
@@ -1345,6 +1381,13 @@ impl<'a> Session<'a> {
                     pull.number, record.name
                 ));
                 return Ok(true);
+            }
+            Ok(Some(pull)) if pull.state == State::Open && pull.base_ref != DEV => {
+                self.say(format!(
+                    "{report}; not updated: pull request #{} does not target dev",
+                    pull.number
+                ));
+                return Ok(false);
             }
             Ok(Some(pull)) if pull.state == State::Open && !pull.draft && pull.has_label(LABEL) => {
                 self.say(format!(
@@ -1383,11 +1426,11 @@ impl<'a> Session<'a> {
         // pull request.
         let merge = self
             .git
-            .finish(path, &["merge", "--no-edit", &remote_main()])?;
+            .finish(path, &["merge", "--no-edit", &remote_dev()])?;
         if merge.code == Some(0) {
             let now = self.git.commit(path, &reference)?.unwrap_or_default();
             self.say(format!(
-                "{report}; merged {REMOTE}/{MAIN} into it: now at {}",
+                "{report}; merged {REMOTE}/{DEV} into it: now at {}",
                 short(&now)
             ));
             return Ok(true);
@@ -1415,7 +1458,7 @@ impl<'a> Session<'a> {
             && self.git.changes(path, false)?.is_empty();
         if !restored {
             return Err(format!(
-                "merging {REMOTE}/{MAIN} into {branch} failed and {} is not as it was: look at it before anything else{}",
+                "merging {REMOTE}/{DEV} into {branch} failed and {} is not as it was: look at it before anything else{}",
                 shown_path(path),
                 taken_back
                     .err()
@@ -1430,7 +1473,7 @@ impl<'a> Session<'a> {
             )
         } else {
             format!(
-                "{report}; not updated: merging {REMOTE}/{MAIN} conflicts in {}; the merge was aborted and the worktree is as it was",
+                "{report}; not updated: merging {REMOTE}/{DEV} conflicts in {}; the merge was aborted and the worktree is as it was",
                 conflicts.join(", ")
             )
         });
@@ -1441,13 +1484,10 @@ impl<'a> Session<'a> {
 
     fn status(&mut self) -> Result<(), String> {
         let layout = self.layout()?;
-        let known = self
-            .git
-            .commit(&layout.main.path, &remote_main())?
-            .is_some();
+        let known = self.git.commit(&layout.main.path, &remote_dev())?.is_some();
         if !known {
             self.say(format!(
-                "{REMOTE}/{MAIN} is not known here; `cargo xtask agent sync` fetches it"
+                "{REMOTE}/{DEV} is not known here; `cargo xtask agent sync` fetches it"
             ));
         }
         let main = &layout.main;
@@ -1523,7 +1563,7 @@ impl<'a> Session<'a> {
     }
 
     /// Where a checkout is: its branch and tip, how far that is from
-    /// `origin/main`, and whether anything in it is uncommitted.
+    /// `origin/dev`, and whether anything in it is uncommitted.
     fn place(&self, worktree: &Worktree, remote_known: bool) -> Result<String, String> {
         let path = worktree.path.as_path();
         let head = match (&worktree.branch, &worktree.head) {
@@ -1534,8 +1574,8 @@ impl<'a> Session<'a> {
             (_, None) => "without a commit".to_string(),
         };
         let distance = if remote_known && worktree.head.is_some() {
-            let (ahead, behind) = self.git.distance(path, &remote_main(), "HEAD")?;
-            format!(", {ahead} ahead of {REMOTE}/{MAIN} and {behind} behind")
+            let (ahead, behind) = self.git.distance(path, &remote_dev(), "HEAD")?;
+            format!(", {ahead} ahead of {REMOTE}/{DEV} and {behind} behind")
         } else {
             String::new()
         };
@@ -1565,6 +1605,7 @@ fn advice(record: &TaskRecord, tip: Option<&str>, pull: Option<&PullRequest>) ->
         shown(&pull.url)
     )];
     lines.push(match pull.state {
+        State::Open if pull.base_ref != DEV => "reconcile this task with its owner before retargeting to dev".to_string(),
         State::Open if pull.draft => {
             "a draft is not integrated; `cargo xtask agent submit` makes it ready and marks it"
                 .to_string()
