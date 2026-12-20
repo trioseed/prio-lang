@@ -188,8 +188,8 @@ Neither approves or queues a promotion.
 `verify` runs without path filters on the PR test merge and again on the
 [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 `cargo xtask candidate` checks the checkout against the event SHA, ref and
-parents. A squash queue candidate has one parent, potentially the preceding
-queued change. A PR test merge has the base and head as parents. Pushing
+parents. A development queue candidate has one parent, potentially the
+preceding queued change. A PR test merge has the base and head as parents. Pushing
 to a submitted branch can leave auto-merge enabled, so new inputs need
 fresh checks. A push or manual verification reports `source verification`.
 Neither publishes a release.
@@ -198,12 +198,13 @@ To promote, hold changes on `dev` and open one explicit PR from this
 repository's `dev` to `main`. Obtain current approval from an eligible
 human other than the author. Resolve conversations before a maintainer
 queues it. The stable queue check ties its sole entry to the current
-approved PR, both branch tips and the exact queued commit. Both test
-merges and queue results must have the same tree as `dev`. If the route
+approved PR, both branch tips and the exact queued commit. The stable queue
+uses a merge commit with `main` first and `dev` second. Both the test merge
+and queued commit must have the same tree as `dev`. If the route
 or inputs change, stop and obtain fresh evidence. Record the PR, review,
 base, head, test and queue SHAs, trees, producer and successful run links.
-Confirm the landed tree, stable push verification and continuous retention
-of `dev` before resuming work. Follow the [repeat promotion
+Confirm the landed tree, both parents, stable push verification and continuous
+retention of `dev` before resuming work. Follow the [repeat promotion
 procedure](decisions/0008-integration.md#repeat-promotions) before the
 next batch.
 

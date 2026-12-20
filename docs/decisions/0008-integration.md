@@ -21,7 +21,25 @@ at `0fe62ab08c1837f64a114ab379ebbc58970c4dd9`. This establishes the
 old queue baseline. The [v0.3.0 tag](https://github.com/trioseed/prio-lang/releases/tag/v0.3.0)
 points to `d42204ae15c8219f015a756aa1af88c65d35cf4c`.
 
+## Activation blockers
+
+The 20 December readback still showed only `main` at that baseline, an
+empty stable queue and no required approval. GitHub rejected organization
+ruleset access for the current plan. The repository's required status check
+names the GitHub Actions App, which does not distinguish the workflow in
+the proposed tree from a maintainer-controlled workflow. Before cutover,
+qualify a centrally managed required workflow or a required check from
+an independent GitHub App. The issuer must keep its credentials outside
+the candidate runner and bind its result to the PR and queued commit.
+Keep the current workflow until this control and the review policy are
+adopted and verified. PR CI on the bootstrap alone does not qualify either
+queue for the new workflow.
+
 ## Cutover and rollback
+
+Run the isolated rehearsal in step 4 before landing the bootstrap or
+changing live settings. Apply the remaining steps only after that rehearsal
+and maintainer adoption.
 
 1. Have the maintainer review the bootstrap PR under the existing queue.
    Freeze submissions and record open stacks, queue entries, task owners
@@ -32,10 +50,13 @@ points to `d42204ae15c8219f015a756aa1af88c65d35cf4c`.
    `refs/heads/main` before removing any reliance on the default selector.
    Protect `refs/heads/dev` at creation. Preserve PR-only writes, deletion
    and force-push restrictions, no bypass and required `verify` from App
-   15368 on both. Preserve the squash `ALLGREEN` queue (60 minutes, up to
-   five builds and merges on `dev`). Serialize `main` to one build and
-   one merge. Create `dev` from the exact seed only if absent. Reconcile
-   an existing ref with its owners.
+   15368 on both. Preserve `ALLGREEN` and the 60-minute check timeout.
+   Keep the squash queue on `dev` with up to five builds and merges. After
+   maintainer adoption of the [promotion merge method](#repeat-promotions),
+   enable merge commits in the repository and restrict the explicit `main`
+   ruleset and queue to merge commits, one build and one merge at a time.
+   Create `dev` from the exact seed only if absent. Reconcile an existing
+   ref with its owners.
 3. For `main`, require at least one independent approval from an eligible
    human team on every path, last-push approval, stale review dismissal
    and conversation resolution. Disable workflow approval of PRs.
@@ -76,19 +97,24 @@ points to `d42204ae15c8219f015a756aa1af88c65d35cf4c`.
 
 ## Repeat promotions
 
-A squash does not carry the parents of its source branch. Squashing a
-sync PR cannot bring `main` into `dev` ancestry. In a disposable repository,
-promoting a line change and then editing that line again produced a conflict
-on the second promotion. Test the actual pair with
-`git merge-tree --write-tree origin/main origin/dev`. Require a clean result
-matching the `dev` tree. Stop on conflict.
+A squash drops the promoted `dev` tip from stable ancestry. Promoting a line
+change and then editing that line again can conflict at the next promotion
+because Git compares both branches with the older common base. A merge
+commit makes the promoted `dev` tip an ancestor of the stable tip, so Git
+uses that promoted revision as the common base next time. A local Git
+rehearsal reproduced the conflict with squash and preserved both exact
+`dev` trees over two consecutive merge-commit promotions.
 
-Keep squash as the default. Where ancestry reconciliation is necessary,
-obtain a separate maintainer decision for a reviewed, ancestry-preserving
-sync through the `dev` queue. Qualify its merge method and candidate
-verification in isolation before enabling it. Check that the stable tip
-is an ancestor of the result. Keep `main` squash-only. No task switches
-queue methods, writes a protected ref directly or rewrites history.
+The proposed local exception preserves squash for individual development
+tasks and uses merge commits for the reviewed `dev` → `main` route. The
+queued candidate must have exactly the current `main` tip as first parent
+and the reviewed `dev` tip as second parent. Its tree must match `dev`.
+Qualify the merge method through two hosted promotions, including successive
+edits to the same line. Before queuing each PR, test the actual tips with
+`git merge-tree --write-tree origin/main origin/dev`. Stop if it conflicts
+or the result differs from the proposed `dev` tree. After landing, verify
+that the promotion kept both parents and the tested tree. The maintainer
+records approval of this merge-method exception before cutover.
 
 ## Exceptions
 

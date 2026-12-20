@@ -1,5 +1,5 @@
-//! Admission for the existing CI job. The merge queue constructs a squash
-//! commit, so its parent list differs from the pull request's test merge.
+//! Admission for the existing CI job. Development queues squash task
+//! commits. Stable promotions preserve both tips as merge parents.
 
 use std::{env, fs, path::Path};
 
@@ -46,15 +46,16 @@ impl Checkout<'_> {
                     && pr["number"].is_u64()
                     && self.reference == format!("refs/pull/{}/merge", pr["number"])
             }
-            ("merge_group", [base]) => {
+            ("merge_group", parents) => {
                 let group = &data["merge_group"];
-                let route = match group["base_ref"].as_str() {
+                let route = match (group["base_ref"].as_str(), parents) {
                     // A queued task can follow another queued commit.
-                    Some("refs/heads/dev") if active => {
+                    (Some("refs/heads/dev"), [base]) if active => {
                         group["base_sha"] == *base || group["base_sha"].as_str() == self.dev
                     }
-                    Some("refs/heads/main") if active => {
+                    (Some("refs/heads/main"), [base, head]) if active => {
                         *base == self.main
+                            && self.dev == Some(*head)
                             && group["base_sha"] == *base
                             && self.promotion(queue, repo)
                     }
@@ -207,15 +208,20 @@ mod tests {
             "pullRequest":{"state":"OPEN","isDraft":false,"isCrossRepository":false,
             "baseRefName":"main","baseRefOid":"b","headRefName":"dev","headRefOid":"h","reviewDecision":"APPROVED"}
         }]}}});
-        let c = Checkout {
+        let mut c = Checkout {
             sha: "q",
             reference: "queue",
-            parents: &["b"],
+            parents: &["b", "h"],
             main: "b",
             dev: Some("h"),
         };
         assert!(c.verify("merge_group", &event, &queue).is_ok());
         assert!(c.verify("merge_group", &event, &Json::Null).is_err());
+        for parents in [&["b"][..], &["h", "b"], &["b", "old"], &["b", "h", "extra"]] {
+            c.parents = parents;
+            assert!(c.verify("merge_group", &event, &queue).is_err());
+        }
+        c.parents = &["b", "h"];
         for path in [
             "/dev/target/oid",
             "/mergeQueue/entries/totalCount",
@@ -231,6 +237,8 @@ mod tests {
         }
         let mut dev = event;
         dev["merge_group"]["base_ref"] = json!("refs/heads/dev");
+        assert!(c.verify("merge_group", &dev, &Json::Null).is_err());
+        c.parents = &["b"];
         assert!(c.verify("merge_group", &dev, &Json::Null).is_ok());
         dev["merge_group"]["base_sha"] = json!("h"); // Behind an earlier queued commit.
         assert!(c.verify("merge_group", &dev, &Json::Null).is_ok());
