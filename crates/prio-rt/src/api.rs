@@ -7,13 +7,13 @@
 
 /// Version of the host interface. A program records the table it was
 /// checked against. Hosts accept versions whose contracts they can serve.
-pub const INTERFACE_VERSION: &str = "0.0.7";
+pub const INTERFACE_VERSION: &str = "0.0.8";
 
 /// Whether the host can serve a program checked against this interface.
 pub fn accepts_interface_version(version: &str) -> bool {
     matches!(
         version,
-        INTERFACE_VERSION | "0.0.6" | "0.0.5" | "0.0.4" | "0.0.3" | "0.0.2" | "0.2"
+        INTERFACE_VERSION | "0.0.7" | "0.0.6" | "0.0.5" | "0.0.4" | "0.0.3" | "0.0.2" | "0.2"
     )
 }
 
@@ -161,6 +161,7 @@ pub const HOST_FUNCTIONS: &[HostFn] = &[
     host("prio.records", 0, 1, "", Effect::Pure),
     host("prio.run", 0, 0, "", Effect::Pure),
     // Time is an external input.
+    host("numerics.matmul_f64", 2, 2, "numerics.run", Effect::Read),
     host("clock.now", 0, 0, "clock", Effect::Read),
     // Output documents of the run.
     host("out.write", 2, 2, "out.write", Effect::Write),
@@ -212,8 +213,9 @@ mod tests {
         assert!(accepts_interface_version("0.0.4"));
         assert!(accepts_interface_version("0.0.5"));
         assert!(accepts_interface_version("0.0.6"));
+        assert!(accepts_interface_version("0.0.7"));
         assert!(accepts_interface_version("0.2"));
-        for version in ["0.0.1", "0.1", "0.0.8", "0.3", "0.2.0"] {
+        for version in ["0.0.1", "0.1", "0.0.9", "0.3", "0.2.0"] {
             assert!(!accepts_interface_version(version));
         }
     }

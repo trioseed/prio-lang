@@ -17,7 +17,7 @@ use crate::policy::{Authority, Capabilities, resolve_directory};
 use crate::sandbox::{Isolation, Limits, launch};
 use crate::schema::Schemas;
 
-fn kill_run(child: &mut std::process::Child) {
+pub(crate) fn kill_run(child: &mut std::process::Child) {
     // The launcher enters a fresh session before it can create a namespace
     // supervisor. If it has yet to detach there are no descendants to kill.
     if let Some(group) = Pid::from_raw(child.id() as i32) {
@@ -639,6 +639,7 @@ impl Host {
         let _ = watchdog.join();
         let stderr = stderr_thread.join().unwrap_or_default();
         for module in &mut self.modules {
+            notes.extend(module.run_note());
             module.finish();
         }
 

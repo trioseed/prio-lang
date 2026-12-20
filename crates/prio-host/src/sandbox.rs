@@ -89,6 +89,20 @@ pub fn launch(
             format!("cannot find the executable {}: {e}", executable.display()),
         )
     })?;
+    prepare(Some(executable), isolation, limits, use_cgroup)
+}
+
+pub(crate) fn worker(limits: &Limits) -> Result<Command, HostError> {
+    Ok(prepare(None, Isolation::Bwrap, limits, false)?.command)
+}
+
+// With no path, fd 3 supplies the verified worker image.
+fn prepare(
+    executable: Option<PathBuf>,
+    isolation: Isolation,
+    limits: &Limits,
+    use_cgroup: bool,
+) -> Result<Launch, HostError> {
     // Detach before any wrapper forks. All descendants then share the
     // session leader's process group, even during bubblewrap startup.
     let setsid = find_program("setsid").ok_or_else(|| {
@@ -139,6 +153,12 @@ pub fn launch(
                 address_space, limits.cpu_seconds
             ));
         }
+        None if executable.is_none() => {
+            return Err(HostError::new(
+                "numerics.unavailable",
+                "worker requires prlimit",
+            ));
+        }
         None => layers.push("resource limits: NOT APPLIED (prlimit not found)".to_string()),
     }
 
@@ -160,11 +180,17 @@ pub fn launch(
                 "ALL",
                 "--hostname",
                 "prio",
-                "--ro-bind",
             ] {
                 words.push(word.into());
             }
-            words.push(executable.clone().into());
+            if let Some(path) = executable {
+                words.push("--ro-bind".into());
+                words.push(path.into());
+            } else {
+                for word in ["--perms", "0555", "--ro-bind-data", "3"] {
+                    words.push(word.into());
+                }
+            }
             for word in ["/program", "--remount-ro", "/", "--chdir", "/", "/program"] {
                 words.push(word.into());
             }
@@ -174,7 +200,7 @@ pub fn launch(
             );
         }
         Isolation::None => {
-            words.push(executable.into());
+            words.push(executable.expect("unconfined guest path").into());
             layers.push("namespaces: NOT APPLIED (isolation none was requested)".to_string());
         }
     }

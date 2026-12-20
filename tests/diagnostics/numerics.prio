@@ -1,0 +1,18 @@
+# Conformance: invalid numerical request and arity
+
+prio: 0.0.3
+namespace: conformance.prio
+
+## subagent numerics_denial
+version: 0.1.0
+purpose: Invalid operation scope and missing matrix
+entry: main
+capabilities: ["numerics.run:*"]
+
+## script main
+```lua
+function main()
+  local ok, err = pcall(function() return numerics.matmul_f64({}) end)
+  print(ok, err.kind)
+end
+```

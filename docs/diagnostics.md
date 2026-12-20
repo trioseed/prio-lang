@@ -101,7 +101,7 @@ Runtime errors use a kind rather than a compiler code. See
 | P3001 | Code the subagent can run calls a host function that needs a capability the contract does not request. |
 | P3002 | A subagent version that is not `MAJOR.MINOR.PATCH`. |
 | P3003 | A malformed dependency. |
-| P3004 | An unknown capability, a capability missing its argument, or one with an argument it does not take. |
+| P3004 | An unknown capability, a capability missing its argument, or one with an invalid argument, including a non-exact numerical operation. |
 | P3005 | `state` names something that is not a requested capability, or a resumable subagent declares no state. |
 | P3006 | A malformed error kind. |
 | P3007 | *(warning)* A capability requested twice. |

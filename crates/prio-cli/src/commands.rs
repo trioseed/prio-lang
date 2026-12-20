@@ -674,6 +674,7 @@ pub fn run_cancellable(
     // The connection the index is kept in is the host's, not a program's.
     let mut modules: Vec<Box<dyn Module>> = vec![
         Box::new(Core { fixed_time: None }),
+        Box::new(prio_host::modules::numerics::Numerics::from_env()),
         Box::new(Db::new(config.program_connections())),
     ];
     let github = github_module(&options)?;
