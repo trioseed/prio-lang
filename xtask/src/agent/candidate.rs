@@ -18,11 +18,7 @@ struct Checkout<'a> {
 impl Checkout<'_> {
     fn verify(&self, event: &str, data: &Json, queue: &Json) -> Result<(), &'static str> {
         let repo = &data["repository"];
-        let default = repo["default_branch"].as_str();
-        // Keep the existing queue usable to land this change. Even restoring
-        // main as the default cannot reopen the old route while dev exists.
-        let bootstrap = default == Some("main") && self.dev.is_none();
-        let active = default == Some(DEV) && self.dev.is_some();
+        let active = self.dev.is_some();
         let valid = match (event, self.parents) {
             ("pull_request", [base, head]) => {
                 let pr = &data["pull_request"];
@@ -34,7 +30,6 @@ impl Checkout<'_> {
                     .is_some();
                 let route = match target["ref"].as_str() {
                     Some(DEV) if active => task && self.dev == Some(*base),
-                    Some("main") if bootstrap => task && *base == self.main,
                     Some("main") if active => {
                         *base == self.main
                             && self.dev == Some(*head)
@@ -58,7 +53,6 @@ impl Checkout<'_> {
                     (Some("refs/heads/dev"), [base]) if active => {
                         group["base_sha"] == *base || group["base_sha"].as_str() == self.dev
                     }
-                    (Some("refs/heads/main"), [base]) if bootstrap => group["base_sha"] == *base,
                     (Some("refs/heads/main"), [base, head]) if active => {
                         *base == self.main
                             && self.dev == Some(*head)
@@ -87,7 +81,6 @@ impl Checkout<'_> {
         let pr = &entry["pullRequest"];
         snapshot["nameWithOwner"].is_string()
             && snapshot["nameWithOwner"] == repo["full_name"]
-            && snapshot["defaultBranchRef"]["name"] == DEV
             && entries["totalCount"] == 1
             && entry["baseCommit"]["oid"] == self.main
             && entry["headCommit"]["oid"] == self.sha
@@ -180,6 +173,8 @@ mod tests {
         };
         let check = |c: &Checkout, pr: &Json| c.verify("pull_request", pr, &Json::Null).is_ok();
         assert!(check(&c, &pr));
+        pr["repository"]["default_branch"] = json!("main");
+        assert!(check(&c, &pr));
         c.parents = &["h", "b"];
         assert!(!check(&c, &pr));
         c.parents = &["b", "h"];
@@ -193,10 +188,10 @@ mod tests {
         pr["repository"]["default_branch"] = json!("main");
         assert!(!check(&c, &pr));
         c.dev = None;
-        assert!(check(&c, &pr)); // A public contribution during bootstrap.
+        assert!(!check(&c, &pr)); // Missing dev fails closed.
         c.dev = Some("b");
         pr["pull_request"]["base"]["ref"] = json!("dev");
-        assert!(!check(&c, &pr)); // Submissions are frozen during cutover.
+        assert!(check(&c, &pr));
         pr["repository"]["default_branch"] = json!("dev");
         assert!(check(&c, &pr));
     }
@@ -204,10 +199,10 @@ mod tests {
     #[test]
     fn queued_promotion_requires_the_single_current_approved_entry() {
         let event = json!({
-            "action":"checks_requested", "repository":{"default_branch":"dev", "full_name":"example/project"},
+            "action":"checks_requested", "repository":{"default_branch":"main", "full_name":"example/project"},
             "merge_group":{"head_sha":"q","head_ref":"queue","base_ref":"refs/heads/main","base_sha":"b"}
         });
-        let queue = json!({"nameWithOwner":"example/project", "defaultBranchRef":{"name":"dev"},
+        let queue = json!({"nameWithOwner":"example/project",
         "dev":{"target":{"oid":"h"}}, "mergeQueue":{"entries":{"totalCount":1,"nodes":[{
             "baseCommit":{"oid":"b"},"headCommit":{"oid":"q"},
             "pullRequest":{"state":"OPEN","isDraft":false,"isCrossRepository":false,
@@ -228,7 +223,6 @@ mod tests {
         }
         c.parents = &["b", "h"];
         for path in [
-            "/defaultBranchRef/name",
             "/dev/target/oid",
             "/mergeQueue/entries/totalCount",
             "/mergeQueue/entries/nodes/0/headCommit/oid",

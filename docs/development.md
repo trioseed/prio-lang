@@ -128,18 +128,15 @@ tests              conformance programs and diagnostics cases
 
 ## Integration
 
-[Issue #24](https://github.com/trioseed/prio-lang/issues/24) proposes a
-protected development queue on `dev` and a stable queue on `main`. See
-[the decision and cutover checks](decisions/0008-integration.md) before
-using this workflow. Activation requires a maintainer and live evidence.
-The last readback had only `main`. The current queue can land the bootstrap
-PR from a `task/*` branch, including a public fork reviewed by a maintainer,
-while `main` is the default and `dev` is absent.
+`main` is the public default branch and the source of stable releases.
+Development pull requests target `dev` explicitly. Only a reviewed pull
+request from this repository's `dev` can promote to `main`. Both branches
+use protected merge queues. The task tooling checks that `origin` advertises
+`dev` before starting, submitting or syncing work.
 
-The steps below apply after activation. During cutover, pause submissions.
-`start`, `submit` and `sync` check the remote default and stop unless it is
-`dev`. Check existing tasks with their owners before switching the primary
-checkout to `dev`. A stale checkout must never submit a task to stable.
+See [the integration decision](decisions/0008-integration.md) and
+[Issue #24](https://github.com/trioseed/prio-lang/issues/24).
+
 
 ### A task
 

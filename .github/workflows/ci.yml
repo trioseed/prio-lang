@@ -29,14 +29,14 @@ jobs:
       # merge_group names the candidate, not its source PR. Read the queue
       # before checkout and keep the read token out of all repository code.
       - name: Read the stable queue
-        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' && github.event.repository.default_branch == 'dev'
+        if: github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" -f query='
             query($owner: String!, $name: String!) {
               repository(owner: $owner, name: $name) {
-                nameWithOwner defaultBranchRef { name }
+                nameWithOwner
                 dev: ref(qualifiedName: "refs/heads/dev") { target { oid } }
                 mergeQueue(branch: "main") {
                   entries(first: 2) {

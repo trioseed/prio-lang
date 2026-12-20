@@ -517,14 +517,13 @@ impl<'a> Session<'a> {
             })
     }
 
-    /// The local origin/HEAD can outlive a migration. Check the advertised
-    /// default before creating work, submitting it or updating checkouts.
+    /// Require the integration branch on the remote, even in a stale clone.
     fn require_dev(&self, dir: &Path) -> Result<(), String> {
         let refs = self
             .git
-            .run(dir, &["ls-remote", "--symref", REMOTE, "HEAD"])?;
-        if !refs.lines().any(|line| line == "ref: refs/heads/dev\tHEAD") {
-            return Err("origin does not advertise dev as its default; check the migration".into());
+            .run(dir, &["ls-remote", "--heads", REMOTE, "refs/heads/dev"])?;
+        if !refs.lines().any(|line| line.ends_with("\trefs/heads/dev")) {
+            return Err("origin does not advertise refs/heads/dev".into());
         }
         Ok(())
     }

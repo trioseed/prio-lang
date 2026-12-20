@@ -949,15 +949,11 @@ fn a_default_change_cannot_send_tasks_to_stable() {
     let stable = fx.remote_tip("main");
     fx.commit(&alpha, "alpha.txt", "work", "Work");
     fx.git(&fx.remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    for cmd in [&["start", "beta"][..], &["sync", "--update"], &["submit"]] {
-        fx.agent(&alpha, cmd)
-            .ended(1)
-            .saying("does not advertise dev");
-    }
-    assert_eq!(fx.remote_tip("task/alpha"), None);
-    assert_eq!(fx.tip(&main, "refs/heads/task/beta"), None);
+    fx.agent(&alpha, &["submit"]).ended(0);
+    assert!(fx.remote_tip("task/alpha").is_some());
+    assert_eq!(fx.tip(&main, "refs/heads/dev"), fx.remote_tip("dev"));
     assert_eq!(fx.remote_tip("main"), stable);
-    assert!(fx.forge.pulls.is_empty());
+    assert_eq!(fx.forge.pulls[0].base_ref, "dev");
 }
 
 #[test]
