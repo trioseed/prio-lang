@@ -1,0 +1,19 @@
+# Rectangular matrix product
+
+prio: 0.0.3
+namespace: example.numerics
+
+## subagent product
+version: 0.1.0
+purpose: Multiply two dense matrices in column order
+entry: main
+capabilities: ["numerics.run:matmul_f64"]
+
+## script main
+```lua
+function main(input)
+  local a = {shape = {2, 3}, data = {1.0, 4.0, 2.0, 5.0, 3.0, 6.0}}
+  local b = {shape = {3, 2}, data = {7.0, 9.0, 11.0, 8.0, 10.0, 12.0}}
+  return numerics.matmul_f64((input and input.a) or a, (input and input.b) or b)
+end
+```

@@ -18,7 +18,7 @@ use crate::source::{SourceFile, Span};
 use crate::types::{Schema, SchemaField, Type};
 
 /// The capability classes a subagent can request.
-pub const CAPABILITY_CLASSES: [(&str, bool); 15] = [
+pub const CAPABILITY_CLASSES: [(&str, bool); 16] = [
     ("db", true),
     ("index.read", false),
     ("index.query", true),
@@ -27,6 +27,7 @@ pub const CAPABILITY_CLASSES: [(&str, bool); 15] = [
     ("github.read", true),
     ("git.read", true),
     ("git.content", true),
+    ("numerics.run", true),
     ("github.issues", true),
     ("github.pulls", true),
     ("fs.read", true),
@@ -1070,6 +1071,9 @@ impl Checker<'_> {
                             classes.join(", ")
                         ),
                     );
+                }
+                Some(_) if class == "numerics.run" && argument != Some("matmul_f64") => {
+                    self.error("P3004", span, "expected numerics.run:matmul_f64")
                 }
                 Some((_, true)) if argument.is_none_or(str::is_empty) => {
                     self.error(

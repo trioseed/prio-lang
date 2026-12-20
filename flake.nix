@@ -34,6 +34,7 @@
         rec {
           prio = pkgs.callPackage ./nix/prio.nix { runtimeTools = runtimeTools pkgs; };
           default = prio;
+          prio-numerics = import ./nix/numerics.nix { inherit pkgs; };
         }
       );
 

@@ -642,6 +642,9 @@ impl Reader<'_> {
 /// argument exactly when the class takes one.
 fn check_capability(capability: &str) -> Result<(), String> {
     let (class, argument) = split_capability(capability);
+    if class == "numerics.run" && argument != Some("matmul_f64") {
+        return Err("expected numerics.run:matmul_f64".to_owned());
+    }
     if class == "git.content" && !argument.is_some_and(valid_binding) {
         return Err("git.content needs one exact content binding identifier".to_owned());
     }

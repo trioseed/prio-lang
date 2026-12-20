@@ -7,6 +7,7 @@ pub mod db;
 pub mod git_observation;
 pub mod github;
 pub mod index;
+pub mod numerics;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,6 +50,11 @@ pub trait Module {
         args: &[Json],
         context: &mut Context<'_>,
     ) -> Result<Vec<Json>, HostError>;
+
+    /// Optional provenance collected before per-run state is reset.
+    fn run_note(&self) -> Option<String> {
+        None
+    }
 
     /// Called once when the run ends, however it ends.
     fn finish(&mut self) {}

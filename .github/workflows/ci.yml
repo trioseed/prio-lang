@@ -99,3 +99,23 @@ jobs:
       # builds it, so a change that breaks it would go unnoticed.
       - name: Package builds
         run: nix build --no-link --print-build-logs .#prio
+
+  numerics:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Provision worker and locked test inputs
+        run: |
+          nix build .#prio-numerics
+          nix develop -c cargo fetch --locked
+      - name: Test compiled Prio against the sandboxed Fortran worker
+        run: |
+          export PRIO_NUMERICS_WORKER="$(realpath result/bin/prio-numerics)"
+          nix develop --offline -c cargo test --offline --locked -p prio-cli --test numerics -- --ignored
